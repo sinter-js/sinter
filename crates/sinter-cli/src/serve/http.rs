@@ -52,7 +52,10 @@ pub(super) async fn handle_request(
         }
     };
 
-    let fallback_host = listen.to_string();
+    // An unspecified listen address (`0.0.0.0` / `[::]`) is not a routable
+    // host: a missing Host header falls back to loopback so the JS spec URL
+    // stays meaningful.
+    let fallback_host = fallback_host_for(listen);
     let host = match parts.headers.get(HOST) {
         Some(value) => match value.to_str() {
             Ok(host) if !host.is_empty() => host,
@@ -174,8 +177,15 @@ fn response_from_reply(worker: usize, reply_text: &str) -> Response<Full<Bytes>>
     let body_allowed = !matches!(status.as_u16(), 204 | 304);
     let mut response = Response::builder().status(status);
     if let Some(headers) = fields.get("headers").and_then(JsonValue::as_object) {
+        // RFC 7230 §6.1: a `Connection` header nominates additional header
+        // names that share its hop-by-hop nature; those must be stripped too.
+        let nominated = headers
+            .get("connection")
+            .and_then(JsonValue::as_str)
+            .map(connection_nominated_names)
+            .unwrap_or_default();
         for (name, value) in headers {
-            if is_hop_by_hop(name) {
+            if is_hop_by_hop(name) || nominated.contains(&name.to_ascii_lowercase()) {
                 continue;
             }
             let Some(value) = value.as_str() else {
@@ -221,6 +231,34 @@ fn is_hop_by_hop(name: &str) -> bool {
     .any(|hop| name.eq_ignore_ascii_case(hop))
 }
 
+/// Parses a `Connection` header value into the lower-cased header names it
+/// nominates (RFC 7230 §6.1). Empty and malformed entries are dropped.
+fn connection_nominated_names(connection_value: &str) -> Vec<String> {
+    connection_value
+        .split(',')
+        .map(|entry| entry.trim().to_ascii_lowercase())
+        .filter(|entry| !entry.is_empty())
+        .collect()
+}
+
+/// The `Host` used to build the JS spec URL when the request carries none.
+/// An unspecified bind address maps to loopback so the URL stays routable.
+fn fallback_host_for(listen: SocketAddr) -> String {
+    if listen.ip().is_unspecified() {
+        SocketAddr::new(
+            if listen.is_ipv4() {
+                std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+            } else {
+                std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+            },
+            listen.port(),
+        )
+        .to_string()
+    } else {
+        listen.to_string()
+    }
+}
+
 fn plain_response(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
     Response::builder()
         .status(status)
@@ -236,7 +274,9 @@ fn plain_response(status: StatusCode, body: &'static str) -> Response<Full<Bytes
 
 #[cfg(test)]
 mod tests {
-    use super::is_hop_by_hop;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    use super::{connection_nominated_names, fallback_host_for, is_hop_by_hop};
 
     #[test]
     fn hop_by_hop_headers_are_matched_case_insensitively() {
@@ -258,5 +298,32 @@ mod tests {
         for name in ["x-handler", "content-type", "server", "date", "trailerx"] {
             assert!(!is_hop_by_hop(name), "{name} is end-to-end");
         }
+    }
+
+    #[test]
+    fn connection_header_nominations_are_parsed_and_normalized() {
+        assert_eq!(
+            connection_nominated_names("X-Private, TE ,  Upgrade"),
+            ["x-private", "te", "upgrade"]
+        );
+        assert_eq!(connection_nominated_names(""), Vec::<String>::new());
+        assert_eq!(connection_nominated_names("  ,  "), Vec::<String>::new());
+        assert_eq!(connection_nominated_names("close"), ["close"]);
+    }
+
+    #[test]
+    fn fallback_host_maps_unspecified_bind_addresses_to_loopback() {
+        assert_eq!(
+            fallback_host_for(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080)),
+            "127.0.0.1:8080"
+        );
+        assert_eq!(
+            fallback_host_for(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080)),
+            "127.0.0.1:8080"
+        );
+        assert_eq!(
+            fallback_host_for(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 9000)),
+            "[::1]:9000"
+        );
     }
 }

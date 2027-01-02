@@ -16,10 +16,21 @@ use crate::run::CliError;
 
 /// Binds one `SO_REUSEPORT` TCP listener per worker. The first socket resolves
 /// an ephemeral port (`:0`) and the resolved address is reused by the others.
+///
+/// `SO_REUSEPORT` is Unix-only: on other platforms more than one worker
+/// cannot share a listen port and is rejected up front instead of failing
+/// with an obscure "address already in use" on the second bind.
 pub(crate) fn bind_worker_sockets(
     listen: SocketAddr,
     workers: usize,
 ) -> Result<(Vec<std::net::TcpListener>, SocketAddr), CliError> {
+    #[cfg(not(unix))]
+    if workers > 1 {
+        return Err(CliError::Config(format!(
+            "--workers {workers} requires SO_REUSEPORT, which is Unix-only; \
+             use --workers 1 on this platform"
+        )));
+    }
     let domain = match listen {
         SocketAddr::V4(_) => Domain::IPV4,
         SocketAddr::V6(_) => Domain::IPV6,
@@ -29,6 +40,10 @@ pub(crate) fn bind_worker_sockets(
     for _ in 0..workers {
         let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))
             .map_err(|source| CliError::Bind { address, source })?;
+        // `SO_REUSEADDR` on Windows also allows hijacking ports bound by
+        // other processes; this ingress is Unix-verified, so keep the option
+        // Unix-only (the non-Unix single-worker bind does not need it).
+        #[cfg(unix)]
         socket
             .set_reuse_address(true)
             .map_err(|source| CliError::Bind { address, source })?;

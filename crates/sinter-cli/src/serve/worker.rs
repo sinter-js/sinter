@@ -268,7 +268,7 @@ pub(crate) fn serve_worker_main(setup: WorkerSetup<'_>) -> Result<ServeWorkerRep
         .unwrap_or(Duration::MAX);
     let active = Rc::new(Cell::new(0usize));
     let mut drain = DrainState::new();
-    let last_shed_log = Cell::new(None::<Instant>);
+    let last_shed_log = Rc::new(Cell::new(None::<Instant>));
     let local = LocalSet::new();
     let shared_for_block = Rc::clone(&shared);
     let active_for_block = Rc::clone(&active);
@@ -323,6 +323,7 @@ pub(crate) fn serve_worker_main(setup: WorkerSetup<'_>) -> Result<ServeWorkerRep
                     let guard = ActiveGuard {
                         active: Rc::clone(&active_for_block),
                     };
+                    let last_error_log = Rc::clone(&last_shed_log);
                     let runtime_for_conn = Rc::clone(&shared_for_block);
                     tokio::task::spawn_local(async move {
                         let _guard = guard;
@@ -352,9 +353,18 @@ pub(crate) fn serve_worker_main(setup: WorkerSetup<'_>) -> Result<ServeWorkerRep
                                     || error.is_closed()
                                     || error.is_canceled())
                                 {
-                                    eprintln!(
-                                        "sinter serve worker {index}: connection error: {error}"
-                                    );
+                                    // Throttled like the shed log so a flood of
+                                    // bad clients cannot turn stderr into a
+                                    // log-fire hose.
+                                    let now = Instant::now();
+                                    if last_error_log.get().is_none_or(|last| {
+                                        now.duration_since(last) >= Duration::from_secs(1)
+                                    }) {
+                                        eprintln!(
+                                            "sinter serve worker {index}: connection error: {error}"
+                                        );
+                                        last_error_log.set(Some(now));
+                                    }
                                 }
                             }
                             Ok(Ok(())) => {}
