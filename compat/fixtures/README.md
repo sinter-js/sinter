@@ -57,7 +57,12 @@ loader failures are reported as `failed to load modules: ...`.
     minimal `readFileSync` op (see `docs/permission-contract.md` §5).
   - Pass condition: run from the fixture directory with an explicit read grant
     covering `./data.txt`, e.g.
-    `sinter run --allow-read=. entry.mjs` (wording/flags per Week 12 contract).
+    `sinter run --workers 1 --allow-read="$PWD/**" entry.mjs` (run through a
+    POSIX shell so `$PWD` expands to the absolute fixture directory; wording
+    per `docs/permission-contract.md` §1.2).
+  - Rules must be absolute (`/` prefix; a relative `.` rule is rejected with
+    `PermissionParseError` / exit 2). A rule without a trailing `/**` (or `/`)
+    is `Exact` single-path matching and does **not** match `./data.txt`.
     The fixture exits `0` only when the returned text equals
     `sinter-fixture-read`.
   - Without a grant, it must still fail with `PermissionDenied`

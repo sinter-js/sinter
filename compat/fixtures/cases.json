@@ -154,7 +154,7 @@
         "stderr_contains": "builtin module `node:fs` is not allow-listed"
       },
       "week12_target": "pass-with-allow-read",
-      "week12_note": "Week 12 adds node:fs to NODE_BUILTIN_ALLOW_LIST and registers readFileSync. Expected to exit 0 when run from this directory with an explicit read grant covering ./data.txt (e.g. `sinter run --allow-read=. entry.mjs`); without a grant it must still fail with PermissionDenied (Requires read access)."
+      "week12_note": "Week 12 adds node:fs to NODE_BUILTIN_ALLOW_LIST and registers readFileSync. Expected to exit 0 when run via a POSIX shell from this directory with `sinter run --workers 1 --allow-read=\"$PWD/**\" entry.mjs` (rules must be absolute `/...` and `/dir` without `/**` is Exact single-path matching, so the `/**` suffix is required to cover ./data.txt); without a grant it must still fail with PermissionDenied (Requires read access)."
     },
     {
       "schema": "sinter-compat-case-v1",

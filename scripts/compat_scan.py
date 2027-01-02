@@ -36,6 +36,7 @@ import json
 import posixpath
 import re
 import sys
+from collections import deque
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -253,16 +254,21 @@ FS_WRITE_APIS: frozenset[str] = frozenset(
         "linkSync",
         "symlink",
         "symlinkSync",
-        "open",
-        "openSync",
-        "close",
-        "closeSync",
         "write",
         "writeSync",
         "writev",
         "writevSync",
     }
 )
+# File-descriptor open/close alone do not prove a write (`fs.open(path, "r")`
+# opens read-only, `close` only releases a handle). They are tracked separately
+# and never counted as fs write evidence.
+FS_HANDLE_APIS: frozenset[str] = frozenset(
+    {"open", "openSync", "close", "closeSync"}
+)
+# Only `readFileSync` is wired by Week 12's minimal read-only subset (§5 of
+# docs/permission-contract.md). `stat`/`watch`/`readdir` etc. stay out of scope.
+WEEK12_FS_MINIMAL_APIS: frozenset[str] = frozenset({"readFileSync"})
 
 SOURCE_EXTENSIONS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts")
 TS_JS_REWRITES = (
@@ -466,13 +472,21 @@ def tokenize(source: str) -> list[tuple[str, str, int]]:
     line = 1
     in_template = False
     template_expr_depths: list[int] = []
+    # Track whether each open `(` belongs to an `if/while/for/with` condition;
+    # after such a `)` a statement begins, so `/re/` is a regex literal rather
+    # than division (`if (cond) /window|process/.test(s)`). Plain call/grouping
+    # `)` (e.g. `f(x) / 2`) still means division.
+    open_paren_is_control: list[bool] = []
+    last_closed_paren_control = False
 
     def regex_allowed() -> bool:
         if not tokens:
             return True
         kind, text, _ = tokens[-1]
         if kind == "punct":
-            return text not in (")", "]", "}", "++", "--")
+            if text == ")":
+                return last_closed_paren_control
+            return text not in ("]", "}", "++", "--")
         if kind == "ident":
             return text in REGEX_KEYWORDS
         return False
@@ -611,6 +625,20 @@ def tokenize(source: str) -> list[tuple[str, str, int]]:
                 tokens.append(("punct", matched, line))
                 i += len(matched)
             else:
+                if c == "(":
+                    prev_tok = tokens[-1] if tokens else None
+                    is_ctrl = bool(
+                        prev_tok
+                        and prev_tok[0] == "ident"
+                        and prev_tok[1] in ("if", "while", "for", "with")
+                    )
+                    open_paren_is_control.append(is_ctrl)
+                elif c == ")":
+                    last_closed_paren_control = (
+                        open_paren_is_control.pop()
+                        if open_paren_is_control
+                        else False
+                    )
                 tokens.append(("punct", c, line))
                 i += 1
     return tokens
@@ -878,10 +906,123 @@ def entry_candidates(pkg_dir: Path, package_json: dict[str, Any]) -> list[str]:
     return entries
 
 
+def resolve_pattern_map(
+    mapping: dict[str, Any], key: str, conditions: set[str]
+) -> str | None:
+    """Resolve a Node `exports`/`imports` subpath map (exact then `*` longest prefix)."""
+    if key in mapping:
+        return pick_export_target(mapping[key], conditions)
+    best: tuple[int, str, Any] | None = None
+    for pat, value in mapping.items():
+        if not isinstance(pat, str) or "*" not in pat:
+            continue
+        prefix, suffix = pat.split("*", 1)
+        if key.startswith(prefix) and key.endswith(suffix) and len(key) >= len(prefix) + len(suffix):
+            matched = key[len(prefix) : len(key) - len(suffix)]
+            if best is None or len(prefix) > best[0]:
+                best = (len(prefix), matched, value)
+    if best is not None:
+        target = pick_export_target(best[2], conditions)
+        if target:
+            return target.replace("*", best[1])
+    return None
+
+
+def resolve_existing_target(pkg_dir: Path, target: str) -> str | None:
+    """Map an in-package `./...` target to an existing source file, if any."""
+    if not target.startswith("./"):
+        return None
+    rel = normalize_rel_path(target)
+    if rel is None:
+        return None
+    candidates = [rel] + [rel + ext for ext in SOURCE_EXTENSIONS]
+    if not any(rel.endswith(ext) for ext in SOURCE_EXTENSIONS):
+        candidates += [f"{rel}/index{ext}" for ext in SOURCE_EXTENSIONS]
+    for candidate in candidates:
+        if (pkg_dir / candidate).is_file():
+            return candidate
+    return None
+
+
+def resolve_self_reference(
+    pkg_dir: Path, package_json: dict[str, Any], specifier: str
+) -> str | None:
+    """Resolve an npm package self-reference (`zustand`, `zustand/react`) via `exports`.
+
+    Sinter's loader (LibJS + oxc_resolver) follows self-referencing package
+    subpaths through `exports`; failing to follow them made `zustand` look like
+    a 2-line `clean` package when its `esm/index.mjs` re-exports `zustand/react`.
+    """
+    name = package_json.get("name")
+    if not isinstance(name, str) or not name:
+        return None
+    if specifier == name:
+        subpath = "."
+    elif specifier.startswith(name + "/"):
+        subpath = "./" + specifier[len(name) + 1 :]
+    else:
+        return None
+    conditions = {"node", "import", "default"}
+    exports = package_json.get("exports")
+    target: str | None = None
+    if isinstance(exports, dict) and any(
+        isinstance(key, str) and key.startswith(".") for key in exports
+    ):
+        target = resolve_pattern_map(exports, subpath, conditions)
+    elif subpath == ".":
+        target = pick_export_target(exports, conditions)
+    if target:
+        resolved = resolve_existing_target(pkg_dir, target)
+        if resolved:
+            return resolved
+        return None
+    # Legacy fallback without exports: main / direct subpath lookup.
+    if subpath == ".":
+        for field in ("module", "main"):
+            value = package_json.get(field)
+            if isinstance(value, str) and value:
+                found = resolve_existing_target(pkg_dir, value)
+                if found:
+                    return found
+        return None
+    return resolve_existing_target(pkg_dir, subpath)
+
+
+def collect_external_bare_deps(
+    deps_by_file: dict[str, list[dict[str, Any]]], package_name: str
+) -> list[str]:
+    """Non-builtin external bare package roots seen in scanned files.
+
+    Informational only: npm packages imported from `node_modules` (e.g. peer
+    dependency `react` of `zustand`) are not Sinter builtin-surface gaps, but
+    callers need to know a `clean` static scan still needs those dependencies
+    installed. Package self-references (`zustand/react`) are excluded.
+    """
+    externals: set[str] = set()
+    for deps in deps_by_file.values():
+        for dep in deps:
+            spec = dep.get("specifier")
+            if not spec or not isinstance(spec, str):
+                continue
+            if spec.startswith((".", "/", "#", "node:")):
+                continue
+            if base_builtin_name(spec) in BARE_NODE_BUILTINS:
+                continue
+            if spec.startswith("@"):
+                parts = spec.split("/")
+                root = "/".join(parts[:2]) if len(parts) >= 2 else spec
+            else:
+                root = spec.split("/", 1)[0]
+            if root != package_name:
+                externals.add(root)
+    return sorted(externals)
+
+
 def collect_scan_files(
     pkg_dir: Path, package_json: dict[str, Any]
 ) -> tuple[list[str], dict[str, list[str]], list[str]]:
-    """Entry closure (main/module/exports import/default) with relative imports.
+    """Entry closure (main/module/exports import/default) with relative, `#imports`
+    and package self-referencing imports.
 
     Falls back to every non-test source file when no entry resolves. Also
     returns the relative-dependency graph (cycle detection) and the resolved
@@ -892,9 +1033,9 @@ def collect_scan_files(
 
     scanned: set[str] = set()
     graph: dict[str, list[str]] = {}
-    queue = list(entries)
+    queue: deque[str] = deque(entries)
     while queue:
-        rel = queue.pop(0)
+        rel = queue.popleft()
         if rel in scanned:
             continue
         scanned.add(rel)
@@ -914,9 +1055,9 @@ def collect_scan_files(
             elif spec.startswith("#"):
                 target = resolve_imports_map(imports_map, spec)
                 if target:
-                    resolved = normalize_rel_path(target)
-                    if resolved and not (pkg_dir / resolved).is_file():
-                        resolved = None
+                    resolved = resolve_existing_target(pkg_dir, target)
+            else:
+                resolved = resolve_self_reference(pkg_dir, package_json, spec)
             if resolved:
                 edges.add(resolved)
                 if resolved not in scanned:
@@ -1017,131 +1158,329 @@ def base_builtin_name(specifier: str) -> str:
     return text.split("/", 1)[0]
 
 
-def collect_param_bindings(tokens: list[tuple[str, str, int]]) -> set[str]:
-    """Collect parameter names of functions/arrow functions/methods.
+CONTROL_PAREN_KEYWORDS = frozenset(
+    {"if", "for", "while", "switch", "catch", "with"}
+)
 
-    Prevents local parameters named like globals (e.g. chalk/zod use a
-    parameter called `self`) from being reported as missing globals. This is
-    a lightweight heuristic, not full scope analysis: it only looks at
-    binding positions before any `=` default value.
+
+def build_bracket_map(
+    tokens: list[tuple[str, str, int]]
+) -> dict[int, int]:
+    """One-pass O(N) matching bracket map (both open -> close and close -> open)."""
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    closers = {v: k for k, v in pairs.items()}
+    stack: list[tuple[str, int]] = []
+    result: dict[int, int] = {}
+    for idx, (kind, text, _) in enumerate(tokens):
+        if kind != "punct":
+            continue
+        if text in pairs:
+            stack.append((text, idx))
+        elif text in closers:
+            if stack and stack[-1][0] == closers[text]:
+                _, open_idx = stack.pop()
+                result[open_idx] = idx
+                result[idx] = open_idx
+            # Unmatched closer: ignore, keep outer stack intact.
+    return result
+
+
+def _extract_pattern_names(
+    tokens: list[tuple[str, str, int]], start: int, end: int
+) -> set[str]:
+    """Binding names in one parameter/destructuring segment (before top-level `=`)."""
+    names: set[str] = set()
+    p = start
+    paren = brace = bracket = 0
+    while p < end:
+        kind, text, _ = tokens[p]
+        if kind == "punct":
+            if text == "(":
+                paren += 1
+            elif text == "[":
+                bracket += 1
+            elif text == "{":
+                brace += 1
+            elif text == ")":
+                paren = max(0, paren - 1)
+            elif text == "]":
+                bracket = max(0, bracket - 1)
+            elif text == "}":
+                brace = max(0, brace - 1)
+            elif text == "=" and paren == 0 and brace == 0 and bracket == 0:
+                break
+            p += 1
+            continue
+        if kind == "ident":
+            is_colon_next = (
+                p + 1 < end
+                and tokens[p + 1][0] == "punct"
+                and tokens[p + 1][1] == ":"
+            )
+            if is_colon_next and brace == 0 and bracket == 0 and paren == 0:
+                # TS parameter type annotation `(process: Window)`: bind the
+                # parameter name and skip the type expression up to `=` / end.
+                names.add(text)
+                q = p + 2
+                while q < end:
+                    qk, qt, _ = tokens[q]
+                    if qk == "punct" and qt == "=":
+                        break
+                    q += 1
+                return names
+            if not is_colon_next:
+                names.add(text)
+            if is_colon_next:
+                p += 2
+                continue
+        p += 1
+    return names
+
+
+def _pattern_list_names(
+    tokens: list[tuple[str, str, int]],
+    open_idx: int,
+    close_idx: int,
+    match: dict[int, int],
+) -> set[str]:
+    """Split a comma-separated binding list on top-level commas."""
+    names: set[str] = set()
+    seg_start = open_idx + 1
+    p = open_idx + 1
+    while p < close_idx:
+        kind, text, _ = tokens[p]
+        if kind == "punct" and text in ("(", "[", "{") and p in match:
+            p = match[p] + 1
+            continue
+        if kind == "punct" and text == ",":
+            names |= _extract_pattern_names(tokens, seg_start, p)
+            seg_start = p + 1
+        p += 1
+    if close_idx > seg_start:
+        names |= _extract_pattern_names(tokens, seg_start, close_idx)
+    return names
+
+
+def _arrow_expr_end(
+    tokens: list[tuple[str, str, int]],
+    start: int,
+    match: dict[int, int],
+) -> int:
+    """Exclusive end index of a concise arrow-function body expression."""
+    total = len(tokens)
+    p = start
+    while p < total:
+        kind, text, _ = tokens[p]
+        if kind == "punct":
+            if text in ("(", "[", "{") and p in match:
+                p = match[p] + 1
+                continue
+            if text in (",", ";", ")", "]", "}"):
+                return p
+        p += 1
+    return total
+
+
+def _iter_param_lists(
+    tokens: list[tuple[str, str, int]], match: dict[int, int]
+) -> list[tuple[int, int, bool]]:
+    """Return `(open_paren, close_paren, is_arrow)` for parameter lists only.
+
+    Uses precomputed `match` in O(1) per `(` so deeply nested call expressions
+    like `f(f(...))` stay O(N) overall instead of O(N^2).
     """
+    result: list[tuple[int, int, bool]] = []
+    total = len(tokens)
+    for i, (kind, text, _) in enumerate(tokens):
+        if kind != "punct" or text != "(" or i not in match:
+            continue
+        j = match[i]
+        after = tokens[j + 1] if j + 1 < total else None
+        prev = tokens[i - 1] if i > 0 else None
+        prev2 = tokens[i - 2] if i > 1 else None
+        is_params = False
+        is_arrow = bool(after and after[0] == "punct" and after[1] == "=>")
+        if is_arrow:
+            is_params = True
+        elif after and after[0] == "punct" and after[1] == "{":
+            is_control = bool(
+                prev
+                and prev[0] == "ident"
+                and prev[1] in CONTROL_PAREN_KEYWORDS
+            )
+            is_func_kw = bool(
+                prev and prev[0] == "ident" and prev[1] == "function"
+            ) or bool(
+                prev2 and prev2[0] == "ident" and prev2[1] == "function"
+            ) or bool(prev and prev[0] == "punct" and prev[1] == "*")
+            is_method = bool(prev and prev[0] == "ident")
+            if not is_control and (is_func_kw or is_method):
+                is_params = True
+        elif prev and prev[0] == "ident" and prev[1] == "function":
+            is_params = True
+        if is_params:
+            result.append((i, j, is_arrow))
+    return result
+
+
+def collect_param_bindings(tokens: list[tuple[str, str, int]]) -> set[str]:
+    """Collect parameter names of functions/arrow functions/methods (O(N)).
+
+    Flat union used for quick lookups; `compute_shadowed_tokens` below keeps
+    these bindings scoped to their own function bodies so one function's
+    parameter named `process` does not hide a real global `process` elsewhere.
+    """
+    match = build_bracket_map(tokens)
     params: set[str] = set()
     total = len(tokens)
+    for i, j, _ in _iter_param_lists(tokens, match):
+        params |= _pattern_list_names(tokens, i, j, match)
+    for i, (kind, text, _) in enumerate(tokens):
+        if (
+            kind == "ident"
+            and i + 1 < total
+            and tokens[i + 1][0] == "punct"
+            and tokens[i + 1][1] == "=>"
+            and not (i > 0 and tokens[i - 1][0] == "punct" and tokens[i - 1][1] in (".", "?."))
+        ):
+            params.add(text)
+    return params
 
-    def add_pattern(start: int, end: int) -> None:
-        # Binding names in one parameter pattern: simple identifier or a
-        # leading destructuring pattern; skip default-value expressions.
-        p = start
-        depth_eq = 0
-        paren = 0
-        brace = 0
-        bracket = 0
-        while p < end:
-            kind, text, _ = tokens[p]
-            if kind == "punct":
-                if text in ("(", "[", "{"):
-                    if text == "(":
-                        paren += 1
-                    elif text == "[":
-                        bracket += 1
-                    else:
-                        brace += 1
-                elif text in (")", "]", "}"):
-                    if text == ")":
-                        paren = max(0, paren - 1)
-                    elif text == "]":
-                        bracket = max(0, bracket - 1)
-                    else:
-                        brace = max(0, brace - 1)
-                elif text == "=" and paren == 0 and brace == 0 and bracket == 0:
-                    # Everything after top-level `=` is a default expression.
-                    break
-                p += 1
+
+def _add_interval(
+    starts: dict[int, list[set[str]]],
+    ends: dict[int, list[set[str]]],
+    start: int,
+    end: int,
+    names: set[str],
+) -> None:
+    if not names or end < start:
+        return
+    starts.setdefault(start, []).append(names)
+    ends.setdefault(end, []).append(names)
+
+
+def compute_shadowed_tokens(tokens: list[tuple[str, str, int]]) -> set[int]:
+    """Token indices of `GLOBAL_TABLE` identifiers shadowed by an in-scope binding.
+
+    Scope model (lightweight lexical scope, not a full JS/TS parser):
+    * function/method parameters shadow only inside their own function body
+      (or concise arrow expression), never the whole file;
+    * `const`/`let`/`var`/`function`/`class` declarations shadow within their
+      enclosing `{ ... }` block (file top-level when outside any block);
+    * `import` local bindings shadow at module top level (so
+      `import process from 'node:process'` is not reported as a missing global).
+
+    A single linear sweep with start/end events keeps this O(N + bindings).
+    """
+    total = len(tokens)
+    match = build_bracket_map(tokens)
+    starts: dict[int, list[set[str]]] = {}
+    ends: dict[int, list[set[str]]] = {}
+
+    # 1. Function parameters scoped to their body.
+    for i, j, is_arrow in _iter_param_lists(tokens, match):
+        names = _pattern_list_names(tokens, i, j, match)
+        body_start = j + 2 if is_arrow else j + 1
+        if body_start >= total:
+            continue
+        bkind, btext, _ = tokens[body_start]
+        if bkind == "punct" and btext == "{" and body_start in match:
+            _add_interval(starts, ends, i, match[body_start], names)
+        elif is_arrow:
+            expr_end = _arrow_expr_end(tokens, body_start, match)
+            _add_interval(starts, ends, i, expr_end - 1, names)
+
+    # 2. Single-parameter arrows `name => body`.
+    for i, (kind, text, _) in enumerate(tokens):
+        if (
+            kind == "ident"
+            and i + 1 < total
+            and tokens[i + 1][0] == "punct"
+            and tokens[i + 1][1] == "=>"
+            and not (
+                i > 0
+                and tokens[i - 1][0] == "punct"
+                and tokens[i - 1][1] in (".", "?.")
+            )
+        ):
+            body_start = i + 2
+            if body_start >= total:
                 continue
-            if kind == "ident":
-                if depth_eq == 0 and not (
-                    p + 1 < end
-                    and tokens[p + 1][0] == "punct"
-                    and tokens[p + 1][1] == ":"
-                ):
-                    params.add(text)
-                # Skip computed keys / property keys followed by `:`.
-                if p + 1 < end and tokens[p + 1][0] == "punct" and tokens[p + 1][1] == ":":
-                    p += 2
-                    continue
-            p += 1
+            if tokens[body_start][0] == "punct" and tokens[body_start][1] == "{" and body_start in match:
+                _add_interval(starts, ends, i, match[body_start], {text})
+            else:
+                expr_end = _arrow_expr_end(tokens, body_start, match)
+                _add_interval(starts, ends, i, expr_end - 1, {text})
 
-    i = 0
-    while i < total:
-        kind, text, _ = tokens[i]
-        if kind == "punct" and text == "(":
-            depth = 0
-            j = i
-            while j < total:
-                if tokens[j][0] == "punct":
-                    if tokens[j][1] == "(":
-                        depth += 1
-                    elif tokens[j][1] == ")":
-                        depth -= 1
-                        if depth == 0:
-                            break
+    # 3. Local declarations & import bindings, mapped to enclosing brace block.
+    brace_stack: list[int] = []
+    for idx, (kind, text, _) in enumerate(tokens):
+        if kind == "punct":
+            if text == "{":
+                brace_stack.append(idx)
+            elif text == "}" and brace_stack:
+                brace_stack.pop()
+            continue
+        if kind != "ident":
+            continue
+        prev = tokens[idx - 1] if idx > 0 else None
+        if prev and prev[0] == "punct" and prev[1] in (".", "?."):
+            continue
+        if text in ("var", "let", "const", "function", "class"):
+            j = idx + 1
+            if j < total and tokens[j][0] == "punct" and tokens[j][1] == "*":
                 j += 1
             if j >= total:
-                break
-            after = tokens[j + 1] if j + 1 < total else None
-            prev = tokens[i - 1] if i > 0 else None
-            prev2 = tokens[i - 2] if i > 1 else None
-            is_params = False
-            if after and after[0] == "punct" and after[1] == "=>":
-                is_params = True
-            elif after and after[0] == "punct" and after[1] == "{":
-                is_control = bool(
-                    prev
-                    and prev[0] == "ident"
-                    and prev[1] in ("if", "for", "while", "switch", "catch", "with")
-                )
-                is_func_kw = bool(
-                    prev and prev[0] == "ident" and prev[1] == "function"
-                ) or bool(
-                    prev2 and prev2[0] == "ident" and prev2[1] == "function"
-                ) or bool(
-                    prev and prev[0] == "punct" and prev[1] == "*"
-                )
-                # Method shorthand: `name(...) {` at object/class level.
-                is_method = bool(prev and prev[0] == "ident")
-                if not is_control and (is_func_kw or is_method or after is not None):
-                    is_params = True
-            elif prev and prev[0] == "ident" and prev[1] == "function":
-                is_params = True
-            if is_params and j > i + 1:
-                # Split tokens[i+1:j] on top-level commas.
-                seg_start = i + 1
-                d = 0
-                p = i + 1
-                while p <= j:
-                    if p == j or (
-                        tokens[p][0] == "punct"
-                        and tokens[p][1] == ","
-                        and d == 0
-                    ):
-                        add_pattern(seg_start, p)
-                        seg_start = p + 1
-                    elif tokens[p][0] == "punct":
-                        if tokens[p][1] in ("(", "[", "{"):
-                            d += 1
-                        elif tokens[p][1] in (")", "]", "}"):
-                            d = max(0, d - 1)
-                    p += 1
-            # Advance by one token (not past the group) so nested arrow
-            # parameters inside call arguments are still visited.
-            i += 1
-            continue
-        # Single-parameter arrow: `self => ...` (not `a =>` inside calls is
-        # still a binding, safe to include).
-        if kind == "ident" and i + 1 < total and tokens[i + 1][0] == "punct" and tokens[i + 1][1] == "=>":
-            params.add(text)
-        i += 1
-    return params
+                continue
+            tkind, ttext, _ = tokens[j]
+            names: set[str] = set()
+            if tkind == "ident":
+                names = {ttext}
+            elif tkind == "punct" and ttext in ("{", "[") and j in match:
+                names = _pattern_list_names(tokens, j, match[j], match)
+            block_open = brace_stack[-1] if brace_stack else None
+            b_start = block_open if block_open is not None else 0
+            b_end = match.get(block_open, total - 1) if block_open is not None else total - 1
+            _add_interval(starts, ends, b_start, b_end, names)
+        elif (
+            text == "import"
+            and idx + 1 < total
+            and not (tokens[idx + 1][0] == "punct" and tokens[idx + 1][1] == "(")
+            and tokens[idx + 1][0] != "string"
+            and not (tokens[idx + 1][0] == "ident" and tokens[idx + 1][1] == "type")
+        ):
+            # Collect local names from `import ... from "spec"`.
+            p = idx + 1
+            names = set()
+            while p < total and not (tokens[p][0] == "ident" and tokens[p][1] == "from"):
+                tk, tt, _ = tokens[p]
+                if tk == "string" or (tk == "punct" and tt == ";"):
+                    names = set()
+                    break
+                if tk == "ident" and tt != "as":
+                    nxt = tokens[p + 1] if p + 1 < total else None
+                    if not (nxt and nxt[0] == "ident" and nxt[1] == "as"):
+                        names.add(tt)
+                p += 1
+            _add_interval(starts, ends, 0, total - 1, names)
+
+    shadowed: set[int] = set()
+    active: dict[str, int] = {}
+    for i in range(total):
+        for names in starts.get(i, ()):
+            for name in names:
+                active[name] = active.get(name, 0) + 1
+        if tokens[i][0] == "ident" and tokens[i][1] in GLOBAL_TABLE and active.get(tokens[i][1], 0) > 0:
+            shadowed.add(i)
+        for names in ends.get(i, ()):
+            for name in names:
+                remaining = active.get(name, 0) - 1
+                if remaining <= 0:
+                    active.pop(name, None)
+                else:
+                    active[name] = remaining
+    return shadowed
 
 
 def scan_file_semantics(
@@ -1157,42 +1496,10 @@ def scan_file_semantics(
     """Scan one file for globals, module-resolution and I/O hits."""
     total = len(tokens)
 
-    # Locally declared bindings shadow runtime globals in this file
-    # (e.g. lodash's `var Buffer = ...` guard). Collect `var/let/const/
-    # function/class` names, including simple destructuring patterns.
-    declared: set[str] = set()
-    declared |= collect_param_bindings(tokens)
-    for idx, (kind, text, _) in enumerate(tokens):
-        if kind != "ident" or text not in ("var", "let", "const", "function", "class"):
-            continue
-        j = idx + 1
-        if j < total and tokens[j][0] == "punct" and tokens[j][1] == "*":
-            j += 1
-        if j >= total:
-            continue
-        if tokens[j][0] == "ident":
-            declared.add(tokens[j][1])
-        elif tokens[j][0] == "punct" and tokens[j][1] == "{":
-            depth = 0
-            p = j
-            while p < total:
-                if tokens[p][0] == "punct" and tokens[p][1] == "{":
-                    depth += 1
-                elif tokens[p][0] == "punct" and tokens[p][1] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                elif (
-                    tokens[p][0] == "ident"
-                    and tokens[p][1] != "as"
-                    and not (
-                        p > 0
-                        and tokens[p - 1][0] == "ident"
-                        and tokens[p - 1][1] == "as"
-                    )
-                ):
-                    declared.add(tokens[p][1])
-                p += 1
+    # Bindings shadow globals only in their own lexical scope (function
+    # parameters in their body, local declarations in their block). This is a
+    # lexical approximation — e.g. it does not model every TDZ/hoisting edge.
+    shadowed_tokens = compute_shadowed_tokens(tokens)
 
     source_lines = source.splitlines()
 
@@ -1274,7 +1581,7 @@ def scan_file_semantics(
                 bindings.add("cjs-module-syntax")
 
         if text in GLOBAL_TABLE:
-            if text in declared:
+            if idx in shadowed_tokens:
                 continue
             # Property access (`x.process`, `x?.process`) is not a global.
             if prev and prev[0] == "punct" and prev[1] in (".", "?."):
@@ -1372,76 +1679,177 @@ def collect_fs_api_usage(
 ) -> tuple[dict[str, tuple[str, int]], dict[str, tuple[str, int]]]:
     """Return first `(file, line)` per used fs read/write API.
 
-    Detects both namespace/member usage (`fs.readFileSync(...)`,
-    `fs.promises.readFile(...)`) and named imports (including `as` aliases).
-    A token counts when it is a member access, a call, or an identifier
-    imported directly from an fs specifier.
+    Only counts calls/references that are actually bound to an fs module:
+    * namespace/default imports or `require` handles (`fs.readFileSync(...)`,
+      `fs.promises.readFile(...)`, including local names like `import * as f`),
+      or
+    * named imports / destructured `require` bindings of specific fs APIs
+      (`import { readFileSync as rf } ...` -> `rf(...)`, or bare `readFileSync`
+      only when it is an imported local binding — never an arbitrary `.write`,
+      method definition `read() {`, `process.stdout.write`, or `stream.write`).
+
+    Aliases are strictly per-file. `open`/`close` live in `FS_HANDLE_APIS` and
+    are never counted as write evidence.
     """
     read_used: dict[str, tuple[str, int]] = {}
     write_used: dict[str, tuple[str, int]] = {}
-    aliases: dict[str, str] = {}
     fs_specifiers = {"node:fs", "fs", "node:fs/promises", "fs/promises"}
-
-    # Collect named imports / aliases from `import ... from "<fs>"`.
-    for rel in sorted(file_tokens):
-        tokens = file_tokens[rel]
-        for idx, (kind, text, _) in enumerate(tokens):
-            if kind != "ident" or text != "from":
-                continue
-            nxt = tokens[idx + 1] if idx + 1 < len(tokens) else None
-            if not (nxt and nxt[0] == "string" and nxt[1] in fs_specifiers):
-                continue
-            j = idx - 1
-            while j >= 0:
-                if tokens[j][0] == "ident" and tokens[j][1] == "import":
-                    break
-                if tokens[j][0] == "punct" and tokens[j][1] == ";":
-                    j = -1
-                    break
-                j -= 1
-            if j < 0:
-                continue
-            k = j + 1
-            while k < idx:
-                if (
-                    tokens[k][0] == "ident"
-                    and tokens[k][1] in (FS_READ_APIS | FS_WRITE_APIS)
-                    and k + 2 < idx
-                    and tokens[k + 1][0] == "ident"
-                    and tokens[k + 1][1] == "as"
-                    and tokens[k + 2][0] == "ident"
-                ):
-                    aliases[tokens[k + 2][1]] = tokens[k][1]
-                    k += 3
-                    continue
-                k += 1
+    all_fs_apis = FS_READ_APIS | FS_WRITE_APIS | FS_HANDLE_APIS
 
     for rel in sorted(file_tokens):
         tokens = file_tokens[rel]
         total = len(tokens)
+        namespaces: set[str] = set()
+        named_aliases: dict[str, str] = {}
+        decl_indices: set[int] = set()
+        bmap = build_bracket_map(tokens)
+
+        # Pass 1: collect fs namespace handles and named API bindings in this file.
         for idx, (kind, text, _) in enumerate(tokens):
             if kind != "ident":
                 continue
+            if text == "import":
+                # Find `from "fs"` ahead, skipping `{ ... }` named bindings.
+                j = idx + 1
+                end = None
+                while j < total:
+                    tj = tokens[j]
+                    if tj[0] == "punct" and tj[1] == "{" and j in bmap:
+                        j = bmap[j] + 1
+                        continue
+                    if tj[0] == "string":
+                        if tj[1] in fs_specifiers:
+                            end = j
+                        break
+                    if tj[0] == "punct" and tj[1] == ";":
+                        break
+                    j += 1
+                if end is None or end == idx + 1:
+                    continue
+                k = idx + 1
+                while k < end:
+                    tk, tt, _ = tokens[k]
+                    decl_indices.add(k)
+                    if tk == "punct" and tt == "{":
+                        # Named imports inside `{ ... }`.
+                        close = bmap.get(k, end)
+                        if close > end:
+                            close = end
+                        p = k + 1
+                        while p < close:
+                            pk, pt, _ = tokens[p]
+                            if pk == "ident" and pt in all_fs_apis:
+                                # `api` or `api as alias`
+                                if p + 2 < close and tokens[p + 1][0] == "ident" and tokens[p + 1][1] == "as" and tokens[p + 2][0] == "ident":
+                                    named_aliases[tokens[p + 2][1]] = pt
+                                    decl_indices.update((p + 1, p + 2))
+                                    p += 3
+                                    continue
+                                named_aliases[pt] = pt
+                            p += 1
+                        k = close
+                    elif tk == "ident" and tt not in ("as", "from", "type"):
+                        # Default import (`import fs from 'node:fs'`).
+                        nxt = tokens[k + 1] if k + 1 < end else None
+                        if not (nxt and nxt[0] == "ident" and nxt[1] == "as"):
+                            namespaces.add(tt)
+                    elif tk == "ident" and tt == "as" and k + 1 < end:
+                        # `import * as fs from ...`
+                        namespaces.add(tokens[k + 1][1])
+                        decl_indices.add(k + 1)
+                        k += 1
+                    k += 1
+
+        # Pass 1b: `const fs = require("fs")` / `const { readFileSync: rf } = require("fs")`.
+        for idx, (kind, text, _) in enumerate(tokens):
+            if kind != "ident" or text != "require":
+                continue
+            if (
+                idx + 3 >= total
+                or tokens[idx + 1][0] != "punct"
+                or tokens[idx + 1][1] != "("
+            ):
+                continue
+            arg = tokens[idx + 2]
+            close_tok = tokens[idx + 3]
+            if (
+                arg[0] != "string"
+                or arg[1] not in fs_specifiers
+                or close_tok[0] != "punct"
+                or close_tok[1] != ")"
+            ):
+                continue
+            eq = idx - 1
+            if eq < 0 or tokens[eq][0] != "punct" or tokens[eq][1] != "=":
+                continue
+            lhs = eq - 1
+            if lhs < 0:
+                continue
+            lkind, ltext, _ = tokens[lhs]
+            if lkind == "ident":
+                namespaces.add(ltext)
+                decl_indices.update(range(max(0, idx - 4), idx + 4))
+            elif lkind == "punct" and ltext == "{":
+                # Find opening brace backwards.
+                depth = 1
+                p = lhs - 1
+                while p >= 0 and depth > 0:
+                    if tokens[p][0] == "punct" and tokens[p][1] == "{":
+                        depth -= 1
+                    elif tokens[p][0] == "punct" and tokens[p][1] == "}":
+                        depth += 1
+                    p -= 1
+                if depth == 0:
+                    block_start = p + 1
+                    for b in range(block_start, lhs + 1):
+                        decl_indices.add(b)
+                    for b in range(block_start, lhs):
+                        if tokens[b][0] == "ident" and tokens[b][1] in all_fs_apis:
+                            api_name = tokens[b][1]
+                            nxt = tokens[b + 1]
+                            if (
+                                nxt[0] == "punct"
+                                and nxt[1] == ":"
+                                and b + 2 < lhs
+                                and tokens[b + 2][0] == "ident"
+                            ):
+                                named_aliases[tokens[b + 2][1]] = api_name
+                            elif (
+                                nxt[0] == "punct" and nxt[1] == ","
+                            ) or b + 1 == lhs:
+                                named_aliases[api_name] = api_name
+
+        # Pass 2: count only genuine uses (outside import/require binding sites).
+        for idx, (kind, text, _) in enumerate(tokens):
+            if kind != "ident" or idx in decl_indices:
+                continue
             api: str | None = None
-            if text in FS_READ_APIS or text in FS_WRITE_APIS:
-                prev = tokens[idx - 1] if idx > 0 else None
-                nxt = tokens[idx + 1] if idx + 1 < total else None
-                is_member = bool(
-                    prev and prev[0] == "punct" and prev[1] in (".", "?.")
-                )
-                is_call = bool(nxt and nxt[0] == "punct" and nxt[1] == "(")
-                is_alias_source = bool(
-                    prev and prev[0] == "ident" and prev[1] == "in"
-                ) or bool(
-                    nxt and nxt[0] == "ident" and nxt[1] == "as"
-                )
-                if is_member or is_call or is_alias_source:
+            prev = tokens[idx - 1] if idx > 0 else None
+            prev2 = tokens[idx - 2] if idx > 1 else None
+            prev3 = tokens[idx - 3] if idx > 2 else None
+            prev4 = tokens[idx - 4] if idx > 3 else None
+            is_member_pos = bool(
+                prev and prev[0] == "punct" and prev[1] in (".", "?.")
+            )
+            if text in all_fs_apis and is_member_pos:
+                # `fs.<api>` (ns in namespaces) or `fs.promises.<api>`.
+                if prev2 and prev2[0] == "ident" and prev2[1] in namespaces:
                     api = text
-            elif text in aliases:
-                prev = tokens[idx - 1] if idx > 0 else None
-                if not (prev and prev[0] == "punct" and prev[1] in (".", "?.")):
-                    api = aliases[text]
-            if api is None:
+                elif (
+                    prev2
+                    and prev2[0] == "ident"
+                    and prev2[1] == "promises"
+                    and prev3
+                    and prev3[0] == "punct"
+                    and prev3[1] in (".", "?.")
+                    and prev4
+                    and prev4[0] == "ident"
+                    and prev4[1] in namespaces
+                ):
+                    api = text
+            elif not is_member_pos and text in named_aliases:
+                api = named_aliases[text]
+            if api is None or api in FS_HANDLE_APIS:
                 continue
             if api in FS_READ_APIS:
                 read_used.setdefault(api, (rel, tokens[idx][2]))
@@ -1524,6 +1932,8 @@ def scan_package(
         tags.add("dependency-cycle")
 
     # `node:fs` API usage split (read vs write) for Week 12 candidates.
+    read_used: dict[str, tuple[str, int]] = {}
+    write_used: dict[str, tuple[str, int]] = {}
     if "fs-import" in bindings:
         read_used, write_used = collect_fs_api_usage(file_tokens)
         for api in sorted(read_used):
@@ -1534,12 +1944,49 @@ def scan_package(
             rel, line = write_used[api]
             evidence.add("missing_io", "fs-write-api", api, rel, line)
             tags.add("fs-write")
-        if read_used and not write_used:
-            tags.add("week12-read-candidate")
-        if not read_used and not write_used:
-            tags.add("fs-usage-unclassified")
 
     records = evidence.to_dict()
+    # A Week 12 package candidate must statically depend ONLY on
+    # `node:fs.readFileSync` (no write APIs, no other fs read helpers like `stat`
+    # or `existsSync` that Week 12 does not implement), with no CJS `require` /
+    # `module.exports` blocker and no other blocked builtin besides `node:fs`.
+    other_blocked_builtins = sorted(
+        {
+            row["detail"]
+            for row in records
+            if row["rule"] in ("disallowed-node-builtin", "bare-node-builtin")
+            and row["detail"] != "node:fs"
+        }
+    )
+    cjs_blockers = sorted(
+        tags & {"cjs-require", "cjs-module-syntax", "require-only-exports"}
+    )
+    candidate_exclusions: list[str] = []
+    if "fs-import" in bindings:
+        used_apis = set(read_used) | set(write_used)
+        if write_used:
+            candidate_exclusions.append("uses fs write APIs")
+        non_minimal = sorted(used_apis - WEEK12_FS_MINIMAL_APIS)
+        if non_minimal:
+            candidate_exclusions.append(
+                "uses fs APIs outside Week 12 readFileSync subset: "
+                + ", ".join(non_minimal)
+            )
+        if not read_used:
+            candidate_exclusions.append("no confirmed fs read API usage")
+        if cjs_blockers:
+            candidate_exclusions.append(
+                "CJS blockers (" + ", ".join(cjs_blockers) + ")"
+            )
+        if other_blocked_builtins:
+            candidate_exclusions.append(
+                "other non-allow-listed builtins ("
+                + ", ".join(other_blocked_builtins)
+                + ")"
+            )
+        if not candidate_exclusions:
+            tags.add("week12-read-candidate")
+    candidate_exclusions.sort()
     by_bucket: dict[str, list[dict[str, Any]]] = {bucket: [] for bucket in ALL_BUCKETS}
     for record in records:
         bucket = record.pop("bucket")
@@ -1571,6 +2018,12 @@ def scan_package(
         "buckets": bucket_hit,
         "tags": sorted(tags),
         "week12_read_candidate": "week12-read-candidate" in tags,
+        "week12_candidate_exclusions": candidate_exclusions,
+        "fs_read_apis": sorted(read_used),
+        "fs_write_apis": sorted(write_used),
+        "external_dependencies": collect_external_bare_deps(
+            deps_by_file, str(entry["name"])
+        ),
         "scanned_files": len(files),
         "entry_files": entries,
         "summary": summary,
@@ -1639,6 +2092,8 @@ def build_report(packages: list[dict[str, Any]], allow_list: list[str]) -> dict[
             "global_table": sorted(GLOBAL_TABLE),
             "fs_read_apis": sorted(FS_READ_APIS),
             "fs_write_apis": sorted(FS_WRITE_APIS),
+            "fs_handle_apis": sorted(FS_HANDLE_APIS),
+            "week12_fs_minimal_apis": sorted(WEEK12_FS_MINIMAL_APIS),
             "io_builtin_groups": dict(sorted(IO_BUILTIN_GROUPS.items())),
             "skip_scan_dirs": sorted(SKIP_SCAN_DIRS),
         },
@@ -1750,55 +2205,58 @@ def markdown_report(buckets: dict[str, Any]) -> str:
         )
     lines.append("")
 
-    lines.append("## Week 12 read candidates (`node:fs` read APIs, no write APIs)")
+    lines.append(
+        "## Week 12 package candidates (strict `readFileSync`-only, ESM, fs-only)"
+    )
+    lines.append("")
+    lines.append(
+        "Criteria: only `node:fs` APIs used in the entry closure are "
+        "`readFileSync` (no write APIs, no `stat`/`existsSync`/`watch` etc.), "
+        "no CJS `require`/`module.exports`/`require`-only `exports`, and no "
+        "other non-allow-listed builtin besides `node:fs`. `open`/`close` and "
+        "non-fs calls like `process.stdout.write` or `stream.write` never count "
+        "as fs write usage. Week 12 acceptance itself is driven by the "
+        "`fs-read-sync` fixture (see Week 12 priorities)."
+    )
     lines.append("")
     if summary["week12_read_candidates"]:
-        lines.append("| Package | fs read APIs | fs write APIs |")
-        lines.append("|---|---|---|")
+        lines.append("| Package | fs read APIs |")
+        lines.append("|---|---|")
         for record in packages:
             if not record["week12_read_candidate"]:
                 continue
-            read_apis = sorted(
-                {
-                    item["detail"]
-                    for item in record["evidence"].get("missing_io", [])
-                    if item["rule"] == "fs-read-api"
-                }
-            )
-            write_apis = sorted(
-                {
-                    item["detail"]
-                    for item in record["evidence"].get("missing_io", [])
-                    if item["rule"] == "fs-write-api"
-                }
-            )
+            read_apis = record["fs_read_apis"]
             lines.append(
                 f"| `{record['name']}@{record['version']}` | "
-                f"{', '.join(f'`{api}`' for api in read_apis) or '—'} | "
-                f"{', '.join(f'`{api}`' for api in write_apis) or '—'} |"
+                f"{', '.join(f'`{api}`' for api in read_apis)} |"
             )
     else:
-        lines.append("No pure-read `node:fs` candidates in this corpus batch.")
+        lines.append(
+            "No package in this corpus batch meets all strict Week 12 criteria. "
+            "Validate Week 12 with `compat/fixtures/missing_io/fs-read-sync`."
+        )
     lines.append("")
 
     fs_records = [
         record
         for record in packages
-        if any(tag.startswith("fs") for tag in record["tags"])
+        if "fs-import" in record["tags"]
     ]
     if fs_records:
-        lines.append("### Other `node:fs`-touching packages")
+        lines.append("### `node:fs`-touching packages and candidate exclusions")
         lines.append("")
-        lines.append("| Package | fs tags | Primary bucket |")
-        lines.append("|---|---|---|")
+        lines.append(
+            "| Package | fs read APIs | fs write APIs | Primary bucket | Exclusion reasons |"
+        )
+        lines.append("|---|---|---|---|---|")
         for record in fs_records:
-            if record["week12_read_candidate"]:
-                continue
-            fs_tags = [tag for tag in record["tags"] if tag.startswith("fs")]
+            reasons = record["week12_candidate_exclusions"]
             lines.append(
                 f"| `{record['name']}@{record['version']}` | "
-                f"{', '.join(f'`{tag}`' for tag in fs_tags)} | "
-                f"`{record['primary_bucket']}` |"
+                f"{', '.join(f'`{a}`' for a in record['fs_read_apis']) or '—'} | "
+                f"{', '.join(f'`{a}`' for a in record['fs_write_apis']) or '—'} | "
+                f"`{record['primary_bucket']}` | "
+                f"{'Candidate' if not reasons else '; '.join(reasons)} |"
             )
         lines.append("")
 
@@ -1854,30 +2312,56 @@ def markdown_report(buckets: dict[str, Any]) -> str:
         lines.append("")
 
     clean = summary["clean_packages"]
-    lines.append("## Clean packages (no missing surface detected)")
+    lines.append("## Clean packages (no static missing-surface hits)")
+    lines.append("")
+    lines.append(
+        "`clean` only means the entry closure matched no rule in this lexical "
+        "scanner's tables (globals / non-allow-listed builtins / CJS / cycles). "
+        "It does **not** prove the package runs end-to-end: external npm "
+        "dependencies (listed below when present) and unexercised export calls "
+        "are not resolved/executed by the scanner."
+    )
     lines.append("")
     if clean:
-        for item in clean:
-            lines.append(f"- `{item}`")
+        for record in packages:
+            if record["primary_bucket"] != "clean":
+                continue
+            deps = record.get("external_dependencies", [])
+            suffix = (
+                " — external bare dependencies (need `node_modules`): "
+                + ", ".join(f"`{d}`" for d in deps)
+                if deps
+                else ""
+            )
+            lines.append(f"- `{record['name']}@{record['version']}`{suffix}")
     else:
         lines.append("None in this corpus batch.")
     lines.append("")
 
     lines.append("## Week 12 priorities (derived from the buckets)")
     lines.append("")
+    lines.append(
+        "1. **`node:fs` read-only subset + `--allow-read`/`--deny-read`**: "
+        "validate first with the `compat/fixtures/missing_io/fs-read-sync` "
+        "fixture — run from its directory via a POSIX shell as "
+        "`sinter run --workers 1 --allow-read=\"$PWD/**\" entry.mjs` (absolute "
+        "rule with `/**` subtree suffix; a bare directory rule is `Exact`) and "
+        "expect exit 0, plus run without a grant and expect `PermissionDenied`."
+    )
     read_candidates = summary["week12_read_candidates"]
     if read_candidates:
         lines.append(
-            "1. **`node:fs` read-only subset + `--allow-read`/`--deny-read`**: "
-            "start with pure-read candidates "
+            "   Supplemental corpus candidates meeting strict `readFileSync`-only "
+            "criteria (still re-check `external_dependencies`): "
             + ", ".join(f"`{item}`" for item in read_candidates)
-            + " (read APIs only, no write APIs). Validate against the fixtures "
-            "under `compat/fixtures/missing_io/`."
+            + "."
         )
     else:
         lines.append(
-            "1. **`node:fs` read-only subset**: no pure-read candidates in this "
-            "batch; re-run after extending the corpus."
+            "   None of the npm packages in this batch are `readFileSync`-only "
+            "without CJS or other non-allow-listed builtins (see exclusion "
+            "reasons above); do not treat CJS packages like `dotenv` as Week 12 "
+            "pass targets."
         )
     resolution = summary["by_primary_bucket"].get("missing_module_resolution", 0)
     lines.append(
@@ -1895,9 +2379,10 @@ def markdown_report(buckets: dict[str, Any]) -> str:
         "design decision and are not part of Week 12 `node:fs`."
     )
     lines.append(
-        "4. **Clean pure-ESM packages** are the immediate runtime target; the "
-        "fixtures under `compat/fixtures/` lock the failure signatures that "
-        "must turn green as the buckets close."
+        "4. **Clean static-surface packages** have no entry-closure hits in this "
+        "lexical scan; before using one as a runtime smoke target, install its "
+        "`external_dependencies` and exercise the specific exported functions "
+        "you rely on."
     )
     lines.append("")
     lines.append("## Reproduce")
