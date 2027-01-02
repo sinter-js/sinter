@@ -1,0 +1,5 @@
+{
+  "name": "fixture-missing-resolution-bare-path",
+  "private": true,
+  "type": "module"
+}

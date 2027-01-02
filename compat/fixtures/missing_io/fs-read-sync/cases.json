@@ -1,0 +1,22 @@
+{
+  "schema": "sinter-compat-case-v1",
+  "id": "missing_io/fs-read-sync",
+  "bucket": "missing_io",
+  "entry": "entry.mjs",
+  "package_type": "module",
+  "command": [
+    "sinter",
+    "run",
+    "--workers",
+    "1",
+    "entry.mjs"
+  ],
+  "cwd": "fixture",
+  "expected_failure": {
+    "category": "builtin-blocked",
+    "exit_code": 1,
+    "stderr_contains": "builtin module `node:fs` is not allow-listed"
+  },
+  "week12_target": "pass-with-allow-read",
+  "week12_note": "Week 12 adds node:fs to NODE_BUILTIN_ALLOW_LIST and registers readFileSync. Expected to exit 0 when run from this directory with an explicit read grant covering ./data.txt (e.g. `sinter run --allow-read=. entry.mjs`); without a grant it must still fail with PermissionDenied (Requires read access)."
+}

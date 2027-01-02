@@ -1,0 +1,22 @@
+{
+  "schema": "sinter-compat-case-v1",
+  "id": "missing_io/child-process-exec",
+  "bucket": "missing_io",
+  "entry": "entry.mjs",
+  "package_type": "module",
+  "command": [
+    "sinter",
+    "run",
+    "--workers",
+    "1",
+    "entry.mjs"
+  ],
+  "cwd": "fixture",
+  "expected_failure": {
+    "category": "builtin-blocked",
+    "exit_code": 1,
+    "stderr_contains": "builtin module `node:child_process` is not allow-listed"
+  },
+  "week12_target": "stays-failing",
+  "week12_note": "No subprocess/execution permission domain exists; node:child_process stays blocked."
+}

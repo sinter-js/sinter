@@ -1,0 +1,5 @@
+# Unpacked npm source snapshots are reproducible locally via fetch_corpus.py
+# and are never committed (only manifest metadata is tracked).
+corpus/unpacked/
+corpus/tarballs/
+__pycache__/

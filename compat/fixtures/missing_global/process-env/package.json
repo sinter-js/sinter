@@ -1,0 +1,5 @@
+{
+  "name": "fixture-missing-global-process-env",
+  "private": true,
+  "type": "module"
+}

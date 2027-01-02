@@ -1,0 +1,22 @@
+{
+  "schema": "sinter-compat-case-v1",
+  "id": "missing_io/fs-write-sync",
+  "bucket": "missing_io",
+  "entry": "entry.mjs",
+  "package_type": "module",
+  "command": [
+    "sinter",
+    "run",
+    "--workers",
+    "1",
+    "entry.mjs"
+  ],
+  "cwd": "fixture",
+  "expected_failure": {
+    "category": "builtin-blocked",
+    "exit_code": 1,
+    "stderr_contains": "builtin module `node:fs` is not allow-listed"
+  },
+  "week12_target": "stays-failing",
+  "week12_note": "After Week 12 the import may resolve, but writeFileSync is not part of the minimal read-only API and writes stay denied; the fixture must never create out.txt."
+}

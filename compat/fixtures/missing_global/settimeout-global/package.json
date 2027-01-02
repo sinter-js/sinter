@@ -1,0 +1,5 @@
+{
+  "name": "fixture-missing-global-settimeout",
+  "private": true,
+  "type": "module"
+}

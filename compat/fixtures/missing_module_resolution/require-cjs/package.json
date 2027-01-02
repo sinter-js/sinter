@@ -1,0 +1,5 @@
+{
+  "name": "fixture-missing-resolution-require-cjs",
+  "private": true,
+  "type": "module"
+}

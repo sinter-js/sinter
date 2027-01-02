@@ -1,0 +1,5 @@
+{
+  "name": "fixture-missing-io-fs-promises-read",
+  "private": true,
+  "type": "module"
+}

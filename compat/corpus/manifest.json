@@ -1,0 +1,317 @@
+{
+  "schema": "sinter-compat-manifest-v1",
+  "description": "First-batch npm corpus metadata (metadata only; tarballs are not committed).",
+  "packages": [
+    {
+      "name": "chalk",
+      "version": "6.0.1",
+      "license": "MIT",
+      "type": "module",
+      "exports_conditions": [
+        "default",
+        "types"
+      ],
+      "tarball_sha256": "22a5b05d62a304c950f24dedb466ea07fb4b458e58bb37b2fe2c69ed2c9ba6c3",
+      "category": "conditional-exports",
+      "tarball_url": "https://registry.npmjs.org/chalk/-/chalk-6.0.1.tgz"
+    },
+    {
+      "name": "commander",
+      "version": "15.1.0",
+      "license": "MIT",
+      "type": "module",
+      "exports_conditions": [
+        "default",
+        "types"
+      ],
+      "tarball_sha256": "308f16a324f6d0c889c1a388858868d84e1b4eb4e2bf856caa001f01c1c55bdf",
+      "category": "conditional-exports",
+      "tarball_url": "https://registry.npmjs.org/commander/-/commander-15.1.0.tgz"
+    },
+    {
+      "name": "csv-parse",
+      "version": "7.0.3",
+      "license": "MIT",
+      "type": "module",
+      "exports_conditions": [
+        "default",
+        "import",
+        "require",
+        "types"
+      ],
+      "tarball_sha256": "7d30727d09622fc7d9483153e369a7b8f3a879a10733cb45cbd7ac7e067dc4b4",
+      "category": "conditional-exports",
+      "tarball_url": "https://registry.npmjs.org/csv-parse/-/csv-parse-7.0.3.tgz"
+    },
+    {
+      "name": "tslib",
+      "version": "2.9.1",
+      "license": "0BSD",
+      "type": "commonjs",
+      "exports_conditions": [
+        "default",
+        "import",
+        "module",
+        "node",
+        "types"
+      ],
+      "tarball_sha256": "8092ae46b512c361b086443cc1b6ae94bfe2587b75034663e4b89d24ba40670a",
+      "category": "conditional-exports",
+      "tarball_url": "https://registry.npmjs.org/tslib/-/tslib-2.9.1.tgz"
+    },
+    {
+      "name": "uuid",
+      "version": "14.0.3",
+      "license": "MIT",
+      "type": "module",
+      "exports_conditions": [
+        "default",
+        "node",
+        "types"
+      ],
+      "tarball_sha256": "4750af69abb91dae4c49e4c71c96fd6a3bd0613900f18429b955ad6fb8099977",
+      "category": "conditional-exports",
+      "tarball_url": "https://registry.npmjs.org/uuid/-/uuid-14.0.3.tgz"
+    },
+    {
+      "name": "yaml",
+      "version": "2.9.1",
+      "license": "ISC",
+      "type": "commonjs",
+      "exports_conditions": [
+        "default",
+        "node",
+        "types"
+      ],
+      "tarball_sha256": "4ef6c54cf559b8a207b7b518378230805a1c84af239b14960e8c67c7d59de5d3",
+      "category": "conditional-exports",
+      "tarball_url": "https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz"
+    },
+    {
+      "name": "zustand",
+      "version": "5.1.1",
+      "license": "MIT",
+      "type": "commonjs",
+      "exports_conditions": [
+        "default",
+        "import",
+        "react-native",
+        "types"
+      ],
+      "tarball_sha256": "92b336997de172af1365d6ddeb1b5fe8c0e553e5a3b27e06816ba7f3032aa9ea",
+      "category": "conditional-exports",
+      "tarball_url": "https://registry.npmjs.org/zustand/-/zustand-5.1.1.tgz"
+    },
+    {
+      "name": "chokidar",
+      "version": "6.0.1",
+      "license": "MIT",
+      "type": "module",
+      "exports_conditions": [
+        "default"
+      ],
+      "tarball_sha256": "e5429e7b0c5ad06310a90c38b23ae88951ee0a001628cffbf53bc2e163b5c8ee",
+      "category": "node-builtins-control",
+      "tarball_url": "https://registry.npmjs.org/chokidar/-/chokidar-6.0.1.tgz"
+    },
+    {
+      "name": "debug",
+      "version": "4.4.3",
+      "license": "MIT",
+      "type": "commonjs",
+      "exports_conditions": [],
+      "tarball_sha256": "89c1ac9c946ee8905a875837114528e97eeae35e03be3190584b2216af43e4a7",
+      "category": "node-builtins-control",
+      "tarball_url": "https://registry.npmjs.org/debug/-/debug-4.4.3.tgz"
+    },
+    {
+      "name": "dotenv",
+      "version": "18.0.10",
+      "license": "BSD-2-Clause",
+      "type": "commonjs",
+      "exports_conditions": [
+        "default",
+        "require",
+        "types"
+      ],
+      "tarball_sha256": "20a0bc8a1cf06b168161a943ddb0ec557482af479dfa3023db2118399ec0a3b7",
+      "category": "node-builtins-control",
+      "tarball_url": "https://registry.npmjs.org/dotenv/-/dotenv-18.0.10.tgz"
+    },
+    {
+      "name": "execa",
+      "version": "10.2.1",
+      "license": "MIT",
+      "type": "module",
+      "exports_conditions": [
+        "default",
+        "types"
+      ],
+      "tarball_sha256": "cc15a55389ab167c418e6f1249addfb55b20693f6c318161a752e04d474c02aa",
+      "category": "node-builtins-control",
+      "tarball_url": "https://registry.npmjs.org/execa/-/execa-10.2.1.tgz"
+    },
+    {
+      "name": "fast-glob",
+      "version": "3.3.3",
+      "license": "MIT",
+      "type": "commonjs",
+      "exports_conditions": [],
+      "tarball_sha256": "5571ed1750bd1e77a0e4b5fea6e9afb3f2eb390a9576358c9aaacd04d3f60de8",
+      "category": "node-builtins-control",
+      "tarball_url": "https://registry.npmjs.org/fast-glob/-/fast-glob-3.3.3.tgz"
+    },
+    {
+      "name": "fs-extra",
+      "version": "11.4.1",
+      "license": "MIT",
+      "type": "commonjs",
+      "exports_conditions": [],
+      "tarball_sha256": "6eee04ab29b3f37ce2fa75014fb3fd4836d8a24a2945edfae11e571409ffcbfa",
+      "category": "node-builtins-control",
+      "tarball_url": "https://registry.npmjs.org/fs-extra/-/fs-extra-11.4.1.tgz"
+    },
+    {
+      "name": "globby",
+      "version": "17.0.0",
+      "license": "MIT",
+      "type": "module",
+      "exports_conditions": [
+        "default",
+        "types"
+      ],
+      "tarball_sha256": "182659c1dc6e0f446fe3dd41fc6eed11509bcd38b631bcd32c4363dfa656146f",
+      "category": "node-builtins-control",
+      "tarball_url": "https://registry.npmjs.org/globby/-/globby-17.0.0.tgz"
+    },
+    {
+      "name": "rimraf",
+      "version": "6.1.7",
+      "license": "BlueOak-1.0.0",
+      "type": "module",
+      "exports_conditions": [
+        "default",
+        "import",
+        "require",
+        "types"
+      ],
+      "tarball_sha256": "e92ead739c61ba7c6bc6ea85b1d0ed58afdfd6afee6bba011ae75af9529043b3",
+      "category": "node-builtins-control",
+      "tarball_url": "https://registry.npmjs.org/rimraf/-/rimraf-6.1.7.tgz"
+    },
+    {
+      "name": "clsx",
+      "version": "2.1.1",
+      "license": "MIT",
+      "type": "commonjs",
+      "exports_conditions": [
+        "default",
+        "import",
+        "types"
+      ],
+      "tarball_sha256": "6320104b491ca645120e8f99589ce663ff1fb337ba80066719a011bd95320303",
+      "category": "pure-esm",
+      "tarball_url": "https://registry.npmjs.org/clsx/-/clsx-2.1.1.tgz"
+    },
+    {
+      "name": "date-fns",
+      "version": "4.4.0",
+      "license": "MIT",
+      "type": "module",
+      "exports_conditions": [
+        "default",
+        "import",
+        "require",
+        "types"
+      ],
+      "tarball_sha256": "eb106d1e9276213d6144b221c103e4abb7d92186734f7505f5a3860427b41a06",
+      "category": "pure-esm",
+      "tarball_url": "https://registry.npmjs.org/date-fns/-/date-fns-4.4.0.tgz"
+    },
+    {
+      "name": "immer",
+      "version": "11.2.26",
+      "license": "MIT",
+      "type": "commonjs",
+      "exports_conditions": [
+        "default",
+        "import",
+        "react-native",
+        "require",
+        "types"
+      ],
+      "tarball_sha256": "aac4b9c77a92fa6339e27f9b05852cec193384ff450d49b73aa510b511b4c4ec",
+      "category": "pure-esm",
+      "tarball_url": "https://registry.npmjs.org/immer/-/immer-11.2.26.tgz"
+    },
+    {
+      "name": "lodash-es",
+      "version": "4.18.1",
+      "license": "MIT",
+      "type": "module",
+      "exports_conditions": [],
+      "tarball_sha256": "b0c810e5cd4cd580ed7b18fc71384b9a80c151dc5c85b1729bd656a49e3f16f8",
+      "category": "pure-esm",
+      "tarball_url": "https://registry.npmjs.org/lodash-es/-/lodash-es-4.18.1.tgz"
+    },
+    {
+      "name": "marked",
+      "version": "18.4.5",
+      "license": "MIT",
+      "type": "module",
+      "exports_conditions": [
+        "default",
+        "types"
+      ],
+      "tarball_sha256": "7db5d969e99905b55ca9e87144889738676cfc248e83b59423978bcb0713c0ee",
+      "category": "pure-esm",
+      "tarball_url": "https://registry.npmjs.org/marked/-/marked-18.4.5.tgz"
+    },
+    {
+      "name": "nanoid",
+      "version": "6.0.2",
+      "license": "MIT",
+      "type": "module",
+      "exports_conditions": [
+        "browser",
+        "default",
+        "react-native",
+        "types"
+      ],
+      "tarball_sha256": "91f1fbef0fc30de371dbf9dfe668942b317503477d267920c5a9ea9b994be569",
+      "category": "pure-esm",
+      "tarball_url": "https://registry.npmjs.org/nanoid/-/nanoid-6.0.2.tgz"
+    },
+    {
+      "name": "preact",
+      "version": "11.3.0",
+      "license": "MIT",
+      "type": "commonjs",
+      "exports_conditions": [
+        "browser",
+        "default",
+        "import",
+        "require",
+        "types"
+      ],
+      "tarball_sha256": "71d9220b2cab59f8c3a67dda7eca0329206a16b417cd50a1a06974a32bd09a71",
+      "category": "pure-esm",
+      "tarball_url": "https://registry.npmjs.org/preact/-/preact-11.3.0.tgz"
+    },
+    {
+      "name": "zod",
+      "version": "4.6.7",
+      "license": "MIT",
+      "type": "module",
+      "exports_conditions": [
+        "@zod/source",
+        "import",
+        "require",
+        "types"
+      ],
+      "tarball_sha256": "84efd155bed93270286e793fc951be270b536cbd5b0eeb111f0fa3967201d698",
+      "category": "pure-esm",
+      "tarball_url": "https://registry.npmjs.org/zod/-/zod-4.6.7.tgz"
+    }
+  ]
+}

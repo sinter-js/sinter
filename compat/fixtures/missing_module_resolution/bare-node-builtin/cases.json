@@ -1,0 +1,22 @@
+{
+  "schema": "sinter-compat-case-v1",
+  "id": "missing_module_resolution/bare-node-builtin",
+  "bucket": "missing_module_resolution",
+  "entry": "entry.mjs",
+  "package_type": "module",
+  "command": [
+    "sinter",
+    "run",
+    "--workers",
+    "1",
+    "entry.mjs"
+  ],
+  "cwd": "fixture",
+  "expected_failure": {
+    "category": "module-resolution",
+    "exit_code": 1,
+    "stderr_contains": "cannot resolve `path` imported from `entry.mjs`: Cannot find module 'path'"
+  },
+  "week12_target": "stays-failing",
+  "week12_note": "Bare builtin specifiers stay unresolved; Week 12 only allow-lists the `node:fs` specifier."
+}

@@ -1,0 +1,22 @@
+{
+  "schema": "sinter-compat-case-v1",
+  "id": "missing_global/buffer-encode",
+  "bucket": "missing_global",
+  "entry": "entry.mjs",
+  "package_type": "module",
+  "command": [
+    "sinter",
+    "run",
+    "--workers",
+    "1",
+    "entry.mjs"
+  ],
+  "cwd": "fixture",
+  "expected_failure": {
+    "category": "ReferenceError",
+    "exit_code": 1,
+    "stderr_contains": "ReferenceError: 'Buffer' is not defined"
+  },
+  "week12_target": "stays-failing",
+  "week12_note": "Week 12 readFileSync returns Uint8Array/utf8 strings instead of introducing a Buffer global."
+}

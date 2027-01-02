@@ -1,0 +1,226 @@
+{
+  "schema": "sinter-compat-cases-v1",
+  "description": "Index of minimal failure fixtures (per-directory cases.json are canonical).",
+  "cases": [
+    {
+      "schema": "sinter-compat-case-v1",
+      "id": "missing_global/process-env",
+      "bucket": "missing_global",
+      "entry": "entry.mjs",
+      "package_type": "module",
+      "command": [
+        "sinter",
+        "run",
+        "--workers",
+        "1",
+        "entry.mjs"
+      ],
+      "cwd": "fixture",
+      "expected_failure": {
+        "category": "ReferenceError",
+        "exit_code": 1,
+        "stderr_contains": "ReferenceError: 'process' is not defined"
+      },
+      "week12_target": "stays-failing",
+      "week12_note": "Week 12 only adds the node:fs read-only subset; the process global remains unavailable."
+    },
+    {
+      "schema": "sinter-compat-case-v1",
+      "id": "missing_global/buffer-encode",
+      "bucket": "missing_global",
+      "entry": "entry.mjs",
+      "package_type": "module",
+      "command": [
+        "sinter",
+        "run",
+        "--workers",
+        "1",
+        "entry.mjs"
+      ],
+      "cwd": "fixture",
+      "expected_failure": {
+        "category": "ReferenceError",
+        "exit_code": 1,
+        "stderr_contains": "ReferenceError: 'Buffer' is not defined"
+      },
+      "week12_target": "stays-failing",
+      "week12_note": "Week 12 readFileSync returns Uint8Array/utf8 strings instead of introducing a Buffer global."
+    },
+    {
+      "schema": "sinter-compat-case-v1",
+      "id": "missing_global/settimeout-global",
+      "bucket": "missing_global",
+      "entry": "entry.mjs",
+      "package_type": "module",
+      "command": [
+        "sinter",
+        "run",
+        "--workers",
+        "1",
+        "entry.mjs"
+      ],
+      "cwd": "fixture",
+      "expected_failure": {
+        "category": "ReferenceError",
+        "exit_code": 1,
+        "stderr_contains": "ReferenceError: 'setTimeout' is not defined"
+      },
+      "week12_target": "stays-failing",
+      "week12_note": "Timer/microtask globals stay gap #17; Week 12 does not change the global surface."
+    },
+    {
+      "schema": "sinter-compat-case-v1",
+      "id": "missing_module_resolution/require-cjs",
+      "bucket": "missing_module_resolution",
+      "entry": "entry.mjs",
+      "package_type": "module",
+      "command": [
+        "sinter",
+        "run",
+        "--workers",
+        "1",
+        "entry.mjs"
+      ],
+      "cwd": "fixture",
+      "expected_failure": {
+        "category": "require-not-supported",
+        "exit_code": 1,
+        "stderr_contains": "require() is not supported in this build; ESM only (specifier: ./dep.cjs)"
+      },
+      "week12_target": "stays-failing",
+      "week12_note": "CJS require() remains unsupported; Week 12 only wires node:fs read access."
+    },
+    {
+      "schema": "sinter-compat-case-v1",
+      "id": "missing_module_resolution/bare-node-builtin",
+      "bucket": "missing_module_resolution",
+      "entry": "entry.mjs",
+      "package_type": "module",
+      "command": [
+        "sinter",
+        "run",
+        "--workers",
+        "1",
+        "entry.mjs"
+      ],
+      "cwd": "fixture",
+      "expected_failure": {
+        "category": "module-resolution",
+        "exit_code": 1,
+        "stderr_contains": "cannot resolve `path` imported from `entry.mjs`: Cannot find module 'path'"
+      },
+      "week12_target": "stays-failing",
+      "week12_note": "Bare builtin specifiers stay unresolved; Week 12 only allow-lists the `node:fs` specifier."
+    },
+    {
+      "schema": "sinter-compat-case-v1",
+      "id": "missing_module_resolution/node-crypto-blocked",
+      "bucket": "missing_module_resolution",
+      "entry": "entry.mjs",
+      "package_type": "module",
+      "command": [
+        "sinter",
+        "run",
+        "--workers",
+        "1",
+        "entry.mjs"
+      ],
+      "cwd": "fixture",
+      "expected_failure": {
+        "category": "builtin-blocked",
+        "exit_code": 1,
+        "stderr_contains": "builtin module `node:crypto` is not allow-listed"
+      },
+      "week12_target": "stays-failing",
+      "week12_note": "Week 12 allow-lists node:fs only; node:crypto stays blocked."
+    },
+    {
+      "schema": "sinter-compat-case-v1",
+      "id": "missing_io/fs-read-sync",
+      "bucket": "missing_io",
+      "entry": "entry.mjs",
+      "package_type": "module",
+      "command": [
+        "sinter",
+        "run",
+        "--workers",
+        "1",
+        "entry.mjs"
+      ],
+      "cwd": "fixture",
+      "expected_failure": {
+        "category": "builtin-blocked",
+        "exit_code": 1,
+        "stderr_contains": "builtin module `node:fs` is not allow-listed"
+      },
+      "week12_target": "pass-with-allow-read",
+      "week12_note": "Week 12 adds node:fs to NODE_BUILTIN_ALLOW_LIST and registers readFileSync. Expected to exit 0 when run from this directory with an explicit read grant covering ./data.txt (e.g. `sinter run --allow-read=. entry.mjs`); without a grant it must still fail with PermissionDenied (Requires read access)."
+    },
+    {
+      "schema": "sinter-compat-case-v1",
+      "id": "missing_io/fs-write-sync",
+      "bucket": "missing_io",
+      "entry": "entry.mjs",
+      "package_type": "module",
+      "command": [
+        "sinter",
+        "run",
+        "--workers",
+        "1",
+        "entry.mjs"
+      ],
+      "cwd": "fixture",
+      "expected_failure": {
+        "category": "builtin-blocked",
+        "exit_code": 1,
+        "stderr_contains": "builtin module `node:fs` is not allow-listed"
+      },
+      "week12_target": "stays-failing",
+      "week12_note": "After Week 12 the import may resolve, but writeFileSync is not part of the minimal read-only API and writes stay denied; the fixture must never create out.txt."
+    },
+    {
+      "schema": "sinter-compat-case-v1",
+      "id": "missing_io/fs-promises-read",
+      "bucket": "missing_io",
+      "entry": "entry.mjs",
+      "package_type": "module",
+      "command": [
+        "sinter",
+        "run",
+        "--workers",
+        "1",
+        "entry.mjs"
+      ],
+      "cwd": "fixture",
+      "expected_failure": {
+        "category": "builtin-blocked",
+        "exit_code": 1,
+        "stderr_contains": "builtin module `node:fs/promises` is not allow-listed"
+      },
+      "week12_target": "stays-failing",
+      "week12_note": "Week 12 allow-lists node:fs only; node:fs/promises and async readFile stay blocked."
+    },
+    {
+      "schema": "sinter-compat-case-v1",
+      "id": "missing_io/child-process-exec",
+      "bucket": "missing_io",
+      "entry": "entry.mjs",
+      "package_type": "module",
+      "command": [
+        "sinter",
+        "run",
+        "--workers",
+        "1",
+        "entry.mjs"
+      ],
+      "cwd": "fixture",
+      "expected_failure": {
+        "category": "builtin-blocked",
+        "exit_code": 1,
+        "stderr_contains": "builtin module `node:child_process` is not allow-listed"
+      },
+      "week12_target": "stays-failing",
+      "week12_note": "No subprocess/execution permission domain exists; node:child_process stays blocked."
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "name": "fixture-missing-io-fs-write-sync",
+  "private": true,
+  "type": "module"
+}

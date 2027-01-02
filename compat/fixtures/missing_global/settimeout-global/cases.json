@@ -1,0 +1,22 @@
+{
+  "schema": "sinter-compat-case-v1",
+  "id": "missing_global/settimeout-global",
+  "bucket": "missing_global",
+  "entry": "entry.mjs",
+  "package_type": "module",
+  "command": [
+    "sinter",
+    "run",
+    "--workers",
+    "1",
+    "entry.mjs"
+  ],
+  "cwd": "fixture",
+  "expected_failure": {
+    "category": "ReferenceError",
+    "exit_code": 1,
+    "stderr_contains": "ReferenceError: 'setTimeout' is not defined"
+  },
+  "week12_target": "stays-failing",
+  "week12_note": "Timer/microtask globals stay gap #17; Week 12 does not change the global surface."
+}

@@ -1,0 +1,22 @@
+{
+  "schema": "sinter-compat-case-v1",
+  "id": "missing_io/fs-promises-read",
+  "bucket": "missing_io",
+  "entry": "entry.mjs",
+  "package_type": "module",
+  "command": [
+    "sinter",
+    "run",
+    "--workers",
+    "1",
+    "entry.mjs"
+  ],
+  "cwd": "fixture",
+  "expected_failure": {
+    "category": "builtin-blocked",
+    "exit_code": 1,
+    "stderr_contains": "builtin module `node:fs/promises` is not allow-listed"
+  },
+  "week12_target": "stays-failing",
+  "week12_note": "Week 12 allow-lists node:fs only; node:fs/promises and async readFile stay blocked."
+}

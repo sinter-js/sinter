@@ -1,0 +1,5 @@
+{
+  "name": "fixture-missing-resolution-node-crypto",
+  "private": true,
+  "type": "module"
+}
