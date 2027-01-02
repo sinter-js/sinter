@@ -15,7 +15,23 @@
 //!
 //! The callback context is a stable `Box`-allocated [`LoopInner`] owned by the
 //! [`EventLoop`], which the runtime keeps alive until after `tuki_core_detach`.
-//! All timer state is single-threaded; only [`WakeFlag`] uses atomics.
+//! All timer state is single-threaded; only [`WakeFlag`] and the counters use
+//! atomics.
+//!
+//! # Callback thread contract
+//!
+//! | Callback | Thread | Off-owner behaviour |
+//! |---|---|---|
+//! | `schedule(context, id, interval_ns, reload)` | owning thread only | rejected and counted, timer table untouched |
+//! | `cancel(context, id)` | owning thread only | rejected and counted, timer table untouched |
+//! | `unsupported(context, code)` | owning thread only | rejected and counted |
+//! | `wake(wake_context)` | **any thread** | accepted; sets an atomic flag only |
+//!
+//! The owning thread is recorded when [`EventLoop::new`] runs. The three
+//! timer/diagnostic callbacks never touch the `RefCell` or the unsupported
+//! counters from another thread; they increment the internal `off_owner_calls`
+//! counter instead, which [`EventLoop::off_owner_callback_count`] exposes for tests and
+//! diagnostics. A null context is tolerated by every callback and ignored.
 //!
 //! # Determinism and reentrancy
 //!
@@ -31,13 +47,15 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use sinter_libjs::ffi;
 
 /// Upper bound on timers fired in one [`EventLoop::poll`] call. JavaScript may
 /// re-arm zero-delay timers from a timeout callback; the bound keeps a single
-/// poll from starving the rest of the worker.
+/// poll from starving the rest of the worker. Due timers beyond the bound stay
+/// armed in the timer table and fire on the next poll (nothing is dropped).
 const MAX_TIMERS_PER_POLL: usize = 1024;
 
 /// Upper bound on engine events dispatched in one poll call.
@@ -128,10 +146,15 @@ impl TimerSet {
         self.entries.remove(&id);
     }
 
-    /// Removes and returns every timer due at `now`, re-arming repeating ones.
-    fn take_due(&mut self, now: Instant) -> Vec<isize> {
+    /// Removes and returns at most `limit` timers due at `now`, re-arming
+    /// repeating ones. A non-positive limit returns nothing. Due entries not
+    /// taken remain in the table and queue, so the next poll picks them up.
+    fn take_due_limited(&mut self, now: Instant, limit: usize) -> Vec<isize> {
         let mut fired = Vec::new();
-        while let Some(&Reverse(queued)) = self.queue.peek() {
+        while fired.len() < limit {
+            let Some(&Reverse(queued)) = self.queue.peek() else {
+                break;
+            };
             if queued.deadline > now {
                 break;
             }
@@ -169,6 +192,12 @@ impl TimerSet {
         fired
     }
 
+    /// Removes and returns every timer due at `now`, re-arming repeating ones.
+    #[cfg(test)]
+    fn take_due(&mut self, now: Instant) -> Vec<isize> {
+        self.take_due_limited(now, usize::MAX)
+    }
+
     fn next_deadline(&self) -> Option<Instant> {
         self.entries.values().map(|entry| entry.deadline).min()
     }
@@ -198,10 +227,28 @@ impl WakeFlag {
 ///
 /// Boxed by [`EventLoop`] and never moved while the VM is attached.
 struct LoopInner {
+    /// Thread that created the event loop; `schedule`/`cancel`/`unsupported`
+    /// are only honoured on it.
+    owner: ThreadId,
     timers: RefCell<TimerSet>,
     wake: WakeFlag,
     unsupported_count: AtomicU32,
     last_unsupported: AtomicU32,
+    /// Number of `schedule`/`cancel`/`unsupported` callbacks rejected because
+    /// they arrived on a non-owning thread.
+    off_owner_calls: AtomicU32,
+}
+
+impl LoopInner {
+    /// Rejects a callback from a non-owning thread before it touches any
+    /// non-thread-safe state. Returns `true` when the call was rejected.
+    fn reject_off_owner(&self) -> bool {
+        if thread::current().id() == self.owner {
+            return false;
+        }
+        self.off_owner_calls.fetch_add(1, Ordering::Relaxed);
+        true
+    }
 }
 
 extern "C" fn host_schedule(
@@ -214,9 +261,11 @@ extern "C" fn host_schedule(
         return;
     }
     // SAFETY: the runtime passes the stable `LoopInner` pointer and keeps it
-    // alive until after `tuki_core_detach`; the engine calls this on the owning
-    // thread only.
+    // alive until after `tuki_core_detach`.
     let inner = unsafe { &*context.cast::<LoopInner>() };
+    if inner.reject_off_owner() {
+        return;
+    }
     // `try_borrow_mut` never panics; a reentrant call would otherwise abort
     // when unwinding across the C ABI.
     let Ok(mut timers) = inner.timers.try_borrow_mut() else {
@@ -236,6 +285,9 @@ extern "C" fn host_cancel(context: *mut c_void, id: isize) {
     }
     // SAFETY: same contract as `host_schedule`.
     let inner = unsafe { &*context.cast::<LoopInner>() };
+    if inner.reject_off_owner() {
+        return;
+    }
     if let Ok(mut timers) = inner.timers.try_borrow_mut() {
         timers.cancel(id);
     }
@@ -258,6 +310,9 @@ extern "C" fn host_unsupported(context: *mut c_void, operation: u32) {
     }
     // SAFETY: same contract as `host_schedule`.
     let inner = unsafe { &*context.cast::<LoopInner>() };
+    if inner.reject_off_owner() {
+        return;
+    }
     inner.unsupported_count.fetch_add(1, Ordering::Relaxed);
     inner.last_unsupported.store(operation, Ordering::Relaxed);
 }
@@ -273,10 +328,12 @@ impl EventLoop {
     pub fn new() -> Self {
         Self {
             inner: Box::new(LoopInner {
+                owner: thread::current().id(),
                 timers: RefCell::new(TimerSet::default()),
                 wake: WakeFlag::default(),
                 unsupported_count: AtomicU32::new(0),
                 last_unsupported: AtomicU32::new(0),
+                off_owner_calls: AtomicU32::new(0),
             }),
         }
     }
@@ -307,23 +364,24 @@ impl EventLoop {
     /// Must only be called on the owning thread while the VM endpoint is
     /// attached (the runtime calls it from `poll_event_loop`).
     pub fn poll(&mut self) -> PollReport {
+        self.assert_owner();
         let mut report = PollReport::default();
         let now = Instant::now();
 
         // Take due timers under a short borrow, then fire them with no borrow
-        // held so their JS callbacks can schedule/cancel timers.
-        loop {
+        // held so their JS callbacks can schedule/cancel timers. The budget is
+        // passed into `take_due_limited`, so timers beyond it stay armed for
+        // the next poll instead of being popped and dropped.
+        while report.timers_fired < MAX_TIMERS_PER_POLL {
+            let remaining = MAX_TIMERS_PER_POLL - report.timers_fired;
             let due = match self.inner.timers.try_borrow_mut() {
-                Ok(mut timers) => timers.take_due(now),
+                Ok(mut timers) => timers.take_due_limited(now, remaining),
                 Err(_) => break,
             };
             if due.is_empty() {
                 break;
             }
             for id in due {
-                if report.timers_fired >= MAX_TIMERS_PER_POLL {
-                    break;
-                }
                 report.timers_fired += 1;
                 // SAFETY: the VM endpoint is attached on this thread and we
                 // are between JS call frames.
@@ -331,28 +389,61 @@ impl EventLoop {
                     ffi::tuki_core_fire_timer(id);
                 }
             }
-            if report.timers_fired >= MAX_TIMERS_PER_POLL {
-                break;
-            }
         }
 
         // Drain deferred events posted through LibCore's thread event queue.
-        loop {
+        self.dispatch_deferred_events(
             // SAFETY: same as `tuki_core_fire_timer`.
-            let processed = unsafe { ffi::tuki_core_dispatch_events() };
-            report.events_dispatched += processed;
-            if processed == 0 || report.events_dispatched >= MAX_EVENTS_PER_POLL {
-                break;
-            }
-        }
+            || unsafe { ffi::tuki_core_dispatch_events() },
+            &mut report,
+        );
 
         report.woken = self.inner.wake.take();
         report
     }
 
+    /// Drains deferred engine events until the batch budget is reached or the
+    /// engine reports none left. Split out so the truncation loop can be
+    /// tested without a live VM.
+    fn dispatch_deferred_events(
+        &mut self,
+        mut dispatch: impl FnMut() -> usize,
+        report: &mut PollReport,
+    ) {
+        while report.events_dispatched < MAX_EVENTS_PER_POLL {
+            let processed = dispatch();
+            report.events_dispatched += processed;
+            if processed == 0 {
+                break;
+            }
+        }
+    }
+
+    fn assert_owner(&self) {
+        assert_eq!(
+            thread::current().id(),
+            self.inner.owner,
+            "EventLoop used from a thread other than its owner"
+        );
+    }
+
+    /// Thread that created this event loop and owns its timer table.
+    #[must_use]
+    pub fn owner_thread(&self) -> ThreadId {
+        self.inner.owner
+    }
+
+    /// Number of `schedule`/`cancel`/`unsupported` callbacks rejected because
+    /// they were called from a thread other than [`Self::owner_thread`].
+    #[must_use]
+    pub fn off_owner_callback_count(&self) -> u32 {
+        self.inner.off_owner_calls.load(Ordering::Relaxed)
+    }
+
     /// Number of timers currently armed.
     #[must_use]
     pub fn pending_timer_count(&self) -> usize {
+        self.assert_owner();
         self.inner
             .timers
             .try_borrow()
@@ -362,6 +453,7 @@ impl EventLoop {
     /// Earliest deadline among armed timers, if any.
     #[must_use]
     pub fn next_deadline(&self) -> Option<Instant> {
+        self.assert_owner();
         self.inner
             .timers
             .try_borrow()
@@ -476,5 +568,126 @@ mod tests {
         (callbacks.cancel)(std::ptr::null_mut(), 1);
         (callbacks.wake)(std::ptr::null_mut());
         (callbacks.unsupported)(std::ptr::null_mut(), 1);
+    }
+
+    #[test]
+    fn off_owner_timer_callbacks_are_rejected_counted_and_leave_state_intact() {
+        let event_loop = EventLoop::new();
+        assert_eq!(event_loop.owner_thread(), thread::current().id());
+        let (callbacks, context, wake_context) = event_loop.host_endpoint();
+        // One live timer armed on the owner thread.
+        (callbacks.schedule)(context, 7, 1_000_000_000_000, false);
+        let deadline = event_loop.next_deadline().expect("timer armed");
+
+        let context = context as usize;
+        let wake_context = wake_context as usize;
+        std::thread::spawn(move || {
+            let context = context as *mut c_void;
+            let wake_context = wake_context as *mut c_void;
+            (callbacks.schedule)(context, 99, 1, false);
+            (callbacks.cancel)(context, 7);
+            (callbacks.unsupported)(context, 5);
+            // Wake is allowed from any thread and only touches atomics.
+            (callbacks.wake)(wake_context);
+        })
+        .join()
+        .expect("callback thread");
+
+        assert_eq!(
+            event_loop.pending_timer_count(),
+            1,
+            "off-owner schedule/cancel must not modify the timer table"
+        );
+        assert_eq!(event_loop.next_deadline(), Some(deadline));
+        assert_eq!(event_loop.unsupported_count(), 0);
+        assert_eq!(event_loop.last_unsupported_code(), 0);
+        assert_eq!(event_loop.off_owner_callback_count(), 3);
+        assert!(
+            event_loop.inner.wake.take(),
+            "off-owner wake must set the wake flag"
+        );
+        assert!(!event_loop.inner.wake.take());
+    }
+
+    #[test]
+    fn take_due_limited_leaves_the_remainder_armed_for_the_next_poll() {
+        let origin = at(0);
+        let mut set = TimerSet::default();
+        for id in 0..2_000isize {
+            set.schedule(id, Duration::from_secs(1), false, origin);
+        }
+        let now = origin + Duration::from_secs(2);
+
+        let first = set.take_due_limited(now, 1_024);
+        assert_eq!(first.len(), 1_024);
+        assert_eq!(set.len(), 2_000 - 1_024);
+
+        let second = set.take_due_limited(now, 1_024);
+        assert_eq!(second.len(), 976);
+        assert_eq!(set.len(), 0);
+        assert!(set.take_due_limited(now, 1_024).is_empty());
+
+        // A zero limit takes nothing and leaves the table untouched.
+        set.schedule(1, Duration::from_secs(1), false, origin);
+        assert!(set.take_due_limited(now, 0).is_empty());
+        assert_eq!(set.len(), 1);
+    }
+
+    #[test]
+    fn dispatch_deferred_events_respects_the_poll_budget() {
+        let mut event_loop = EventLoop::new();
+        let mut report = PollReport::default();
+        let mut calls = 0usize;
+        event_loop.dispatch_deferred_events(
+            || {
+                calls += 1;
+                512
+            },
+            &mut report,
+        );
+        assert_eq!(report.events_dispatched, MAX_EVENTS_PER_POLL);
+        assert_eq!(calls, MAX_EVENTS_PER_POLL / 512);
+
+        let mut report = PollReport::default();
+        let mut calls = 0usize;
+        event_loop.dispatch_deferred_events(
+            || {
+                calls += 1;
+                if calls == 1 { 3 } else { 0 }
+            },
+            &mut report,
+        );
+        assert_eq!(report.events_dispatched, 3);
+        assert_eq!(calls, 2, "an empty batch stops the loop");
+    }
+
+    #[test]
+    fn poll_report_is_idle_only_when_every_counter_is_empty() {
+        assert!(PollReport::default().is_idle());
+        let busy = [
+            PollReport {
+                timers_fired: 1,
+                ..PollReport::default()
+            },
+            PollReport {
+                events_dispatched: 1,
+                ..PollReport::default()
+            },
+            PollReport {
+                woken: true,
+                ..PollReport::default()
+            },
+            PollReport {
+                promises_settled: 1,
+                ..PollReport::default()
+            },
+            PollReport {
+                promises_aborted: 1,
+                ..PollReport::default()
+            },
+        ];
+        for report in busy {
+            assert!(!report.is_idle(), "{report:?} must not be idle");
+        }
     }
 }

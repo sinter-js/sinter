@@ -1910,13 +1910,13 @@ impl Extension for LeakExtension {
     }
 
     fn bootstrap_js(&self) -> &'static str {
-        r#"
+        r#"{
         const ops = Deno.core.ops;
         globalThis.leakDemo = {
             store: () => ops.op_store_tracked(),
             close: (rid) => ops.op_close_tracked(rid),
         };
-        "#
+        }"#
     }
 
     fn on_init(&self, state: &mut OpState) {
@@ -2038,4 +2038,282 @@ fn completion_sender_reports_closed_after_runtime_drop() {
         sender.reject(1, CompletionError::message("gone")),
         Err(CompletionSendError::Closed)
     );
+}
+
+// ---------------------------------------------------------------------------
+// Week 11 Track A: owner assertions, drop order, zero-leak/zero-deadlock
+// matrix and microtask/timeout boundaries.
+// ---------------------------------------------------------------------------
+
+struct DropFlag(Arc<AtomicU32>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+struct DropOrderExtension {
+    counter: Arc<AtomicU32>,
+}
+
+impl Extension for DropOrderExtension {
+    fn name(&self) -> &'static str {
+        "drop-order"
+    }
+
+    fn ops(&self) -> Vec<OpDescriptor> {
+        Vec::new()
+    }
+
+    fn bootstrap_js(&self) -> &'static str {
+        ""
+    }
+
+    fn on_init(&self, state: &mut OpState) {
+        let _ = state.set_extension("drop_order_flag", DropFlag(Arc::clone(&self.counter)));
+    }
+}
+
+#[test]
+fn runtime_options_is_clone_and_owner_thread_is_recorded() {
+    fn assert_clone<T: Clone>() {}
+    assert_clone::<RuntimeOptions>();
+
+    let core = RuntimeCore::new().expect("runtime");
+    assert_eq!(core.owner_thread(), std::thread::current().id());
+    assert_eq!(
+        core.event_loop().owner_thread(),
+        std::thread::current().id()
+    );
+    assert_eq!(core.event_loop().off_owner_callback_count(), 0);
+    // RuntimeCore: !Send + !Sync and RuntimeOptions: !Copy are locked by
+    // compile_fail doctests on the types in runtime.rs.
+}
+
+#[test]
+fn runtime_drop_with_pending_resource_extension_and_blocked_sender_is_clean() {
+    let resource_drops = Arc::new(AtomicU32::new(0));
+    let extension_drops = Arc::new(AtomicU32::new(0));
+
+    let mut core = RuntimeCore::new().expect("runtime");
+    core.register_extension(LeakExtension {
+        counter: Arc::clone(&resource_drops),
+    })
+    .expect("register leak extension");
+    core.register_extension(DropOrderExtension {
+        counter: Arc::clone(&extension_drops),
+    })
+    .expect("register drop-order extension");
+    core.register_extension(DemoExtension)
+        .expect("register demo extension");
+
+    core.eval_script(
+        "combined.js",
+        "globalThis.pending = demo.defer(); leakDemo.store(); leakDemo.store();",
+    )
+    .expect("eval");
+    assert_eq!(core.pending_promise_count(), 1);
+    assert_eq!(core.resource_count().expect("count"), 2);
+    assert_eq!(resource_drops.load(Ordering::Acquire), 0);
+    assert_eq!(extension_drops.load(Ordering::Acquire), 0);
+
+    // Fill the bounded completion channel, then block a worker sender on it.
+    let sender = core.completion_sender();
+    for id in 1..=1024u32 {
+        sender
+            .try_fulfill(id, CompletionValue::Undefined)
+            .expect("fits");
+    }
+    let worker_sender = sender.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let result = worker_sender.fulfill(9_999, CompletionValue::Undefined);
+        let _ = done_tx.send(());
+        result
+    });
+    assert!(
+        done_rx
+            .recv_timeout(std::time::Duration::from_millis(50))
+            .is_err(),
+        "worker must block while the queue is full"
+    );
+
+    // Dropping the runtime releases pending roots, drops every resource and
+    // extension value exactly once, and closes the receiver so the blocked
+    // worker wakes with Closed.
+    drop(core);
+    assert_eq!(resource_drops.load(Ordering::Acquire), 2);
+    assert_eq!(extension_drops.load(Ordering::Acquire), 1);
+    assert_eq!(
+        worker.join().expect("worker thread"),
+        Err(CompletionSendError::Closed)
+    );
+    assert_eq!(
+        sender.fulfill(1, CompletionValue::Undefined),
+        Err(CompletionSendError::Closed)
+    );
+}
+
+#[test]
+fn abort_and_completion_race_does_not_touch_other_pending_promises() {
+    let mut core = RuntimeCore::new().expect("runtime");
+    core.register_extension(CancelExtension).expect("register");
+
+    core.eval_script(
+        "abort-late.js",
+        "globalThis.out1 = ''; cancelDemo.defer().catch(e => { out1 = e.name + ':' + e.message; });",
+    )
+    .expect("eval first");
+    let id1 = last_promise_id(&core);
+    core.eval_script(
+        "other-pending.js",
+        "globalThis.out2 = ''; cancelDemo.defer().then(v => { out2 = 'ok:' + v; });",
+    )
+    .expect("eval second");
+    let id2 = last_promise_id(&core);
+    assert_ne!(id1, id2);
+    assert_eq!(core.pending_promise_count(), 2);
+
+    assert!(core.abort_pending(id1));
+    let sender = core.completion_sender();
+    sender
+        .try_fulfill(id1, CompletionValue::String("late".to_owned()))
+        .expect("queue has room");
+    sender
+        .try_fulfill(id2, CompletionValue::Int(42))
+        .expect("queue has room");
+
+    let report = core.poll_event_loop();
+    assert_eq!(report.promises_aborted, 1);
+    assert_eq!(report.promises_settled, 1);
+    assert_eq!(core.pending_promise_count(), 0);
+
+    let out1 = core.eval_script("read1.js", "out1").expect("eval");
+    assert_eq!(
+        core.value_to_string(out1).expect("string"),
+        "AbortError:The operation was aborted"
+    );
+    let out2 = core.eval_script("read2.js", "out2").expect("eval");
+    assert_eq!(core.value_to_string(out2).expect("string"), "ok:42");
+
+    // A second late completion for the aborted id settles nothing.
+    sender
+        .try_fulfill(id1, CompletionValue::Int(1))
+        .expect("queue has room");
+    let report = core.poll_event_loop();
+    assert_eq!(report.promises_settled, 0);
+    assert_eq!(report.promises_aborted, 0);
+}
+
+#[test]
+fn wait_for_progress_zero_timeout_only_reports_buffered_completions() {
+    let mut core = RuntimeCore::new().expect("runtime");
+    core.register_extension(DemoExtension).expect("register");
+    core.eval_script(
+        "wait.js",
+        "globalThis.out = 0; demo.defer().then(v => { out = v; });",
+    )
+    .expect("eval");
+    let sender = core.completion_sender();
+    sender
+        .try_fulfill(1, CompletionValue::Int(5))
+        .expect("queue has room");
+
+    // Zero timeout never polls the channel itself.
+    assert!(!core.wait_for_progress(std::time::Duration::ZERO));
+
+    // A positive timeout moves the message into the runtime buffer; a
+    // following zero-timeout call reports the buffered message immediately.
+    assert!(core.wait_for_progress(std::time::Duration::from_millis(200)));
+    assert!(core.wait_for_progress(std::time::Duration::ZERO));
+
+    let report = core.poll_event_loop();
+    assert_eq!(report.promises_settled, 1);
+    assert!(!core.wait_for_progress(std::time::Duration::ZERO));
+    let out = core.eval_script("read.js", "out").expect("eval");
+    assert_eq!(out.as_i32(), 5);
+}
+
+#[test]
+fn microtask_checkpoint_drains_large_self_chaining_queue_without_budget() {
+    let mut core = RuntimeCore::new().expect("runtime");
+    let _ = core.take_metrics();
+    core.eval_script(
+        "microtask-chain.js",
+        r#"
+        globalThis.chainCount = 0;
+        let left = 12000;
+        function step() {
+            chainCount++;
+            if (left-- > 1) queue();
+        }
+        function queue() {
+            Promise.resolve().then(step);
+        }
+        queue();
+        "#,
+    )
+    .expect("eval");
+    let count = core.eval_script("read.js", "chainCount").expect("eval");
+    assert_eq!(
+        count.as_i32(),
+        12_000,
+        "one checkpoint drains the whole self-chaining job queue; no job budget is enforced"
+    );
+    let metrics = core.take_metrics();
+    assert!(
+        metrics.microtask_drain > std::time::Duration::ZERO,
+        "the 12k-job checkpoint is recorded as microtask_drain: {metrics:?}"
+    );
+    assert_eq!(core.pending_promise_count(), 0);
+}
+
+#[test]
+fn poll_event_loop_reports_idle_and_completion_states_without_sleeping() {
+    let mut core = RuntimeCore::new().expect("runtime");
+    let idle = core.poll_event_loop();
+    assert!(idle.is_idle(), "fresh runtime with no work: {idle:?}");
+
+    core.register_extension(DemoExtension).expect("register");
+    core.eval_script(
+        "poll.js",
+        "globalThis.out = 0; demo.defer().then(v => { out = v; });",
+    )
+    .expect("eval");
+    core.completion_sender()
+        .try_fulfill(1, CompletionValue::Int(9))
+        .expect("queue has room");
+    let report = core.poll_event_loop();
+    assert_eq!(report.promises_settled, 1);
+    assert_eq!(report.promises_aborted, 0);
+    assert_eq!(report.timers_fired, 0);
+    assert_eq!(report.events_dispatched, 0);
+    assert!(!report.woken);
+    assert!(!report.is_idle());
+    let out = core.eval_script("read.js", "out").expect("eval");
+    assert_eq!(out.as_i32(), 9);
+}
+
+#[test]
+fn runtime_lifecycle_repeats_fifty_rounds_without_state_leak() {
+    for round in 0..50 {
+        let mut core = RuntimeCore::new().expect("runtime");
+        assert!(
+            core.metrics().is_zero(),
+            "round {round}: fresh runtime starts with zero metrics"
+        );
+        assert_eq!(core.pending_promise_count(), 0);
+        core.eval_script(
+            "round.js",
+            "Promise.resolve(1).then(v => v); let x = 1 + 1; x;",
+        )
+        .expect("eval");
+        assert!(core.metrics().js_eval > std::time::Duration::ZERO);
+        let report = core.poll_event_loop();
+        assert!(report.is_idle(), "round {round}: {report:?}");
+        assert_eq!(core.pending_promise_count(), 0);
+        assert_eq!(core.resource_count().expect("count"), 0);
+        drop(core);
+    }
 }

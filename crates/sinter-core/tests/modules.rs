@@ -451,17 +451,27 @@ fn op_later(_: &mut OpState, invocation: &mut OpInvocation<'_>) -> Result<OpResu
     Ok(OpResult::Async { promise_id })
 }
 
+/// Registers a pending promise that only the test can settle from Rust.
+fn op_hang(state: &mut OpState, invocation: &mut OpInvocation<'_>) -> Result<OpResult, OpError> {
+    let promise_id = invocation.create_pending_promise()?;
+    let _ = state.set_extension("hang_id", promise_id);
+    Ok(OpResult::Async { promise_id })
+}
+
 impl Extension for AsyncExtension {
     fn name(&self) -> &'static str {
         "modules-async-test"
     }
 
     fn ops(&self) -> Vec<OpDescriptor> {
-        vec![OpDescriptor::asynchronous("op_later", op_later)]
+        vec![
+            OpDescriptor::asynchronous("op_later", op_later),
+            OpDescriptor::asynchronous("op_hang", op_hang),
+        ]
     }
 
     fn bootstrap_js(&self) -> &'static str {
-        "{ const ops = Deno.core.ops; globalThis.later = (ms) => ops.op_later(ms); }"
+        "{ const ops = Deno.core.ops; globalThis.later = (ms) => ops.op_later(ms); globalThis.hang = () => ops.op_hang(); }"
     }
 }
 
@@ -738,4 +748,58 @@ fn top_level_await_timeout_is_reported_and_runtime_recovers() {
         other => panic!("unexpected error: {other:?}"),
     }
     assert_eq!(eval_string(&mut core, "'usable'"), "usable");
+}
+
+#[test]
+fn timeout_with_unsettled_async_op_recovers_and_late_completion_settles_it() {
+    let mut core = runtime();
+    core.register_extension(AsyncExtension)
+        .expect("register async extension");
+    let graph = HostModuleGraph {
+        entry: 0,
+        modules: vec![module(
+            "tla-op-timeout.js",
+            "await hang(); export const never = true;",
+            &[],
+            vec![],
+            &[],
+        )],
+    };
+    let error = core
+        .eval_module_graph_with_timeout(
+            &graph,
+            BuiltinModules::Unavailable,
+            Some(std::time::Duration::from_millis(30)),
+        )
+        .expect_err("unsettled async op must hit the deadline");
+    match error {
+        SinterError::Timeout { message } => {
+            assert!(message.contains("tla-op-timeout.js"), "{message}");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert_eq!(
+        core.pending_promise_count(),
+        1,
+        "the op's promise stays rooted until it is settled or the runtime is dropped"
+    );
+    assert_eq!(eval_string(&mut core, "'usable'"), "usable");
+
+    // The late completion is still safely delivered to the (timed-out) op's
+    // pending promise on the owning thread and does not revive the module.
+    let promise_id = core
+        .with_op_state(|state| state.extension::<u32>("hang_id").copied())
+        .expect("op state")
+        .expect("op_hang stored its id");
+    core.completion_sender()
+        .try_fulfill(promise_id, CompletionValue::Int(7))
+        .expect("queue has room");
+    let report = core.poll_event_loop();
+    assert_eq!(report.promises_settled, 1);
+    assert_eq!(core.pending_promise_count(), 0);
+    assert_eq!(
+        eval_string(&mut core, "typeof globalThis.__never"),
+        "undefined"
+    );
+    assert_eq!(eval_string(&mut core, "'still usable'"), "still usable");
 }

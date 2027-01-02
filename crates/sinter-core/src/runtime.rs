@@ -20,11 +20,21 @@
 //! handle owned by the core must be dropped on the owning thread before the
 //! VM. The field declaration order in [`RuntimeCore`] encodes the required drop
 //! order; do not reorder fields without re-checking `Drop`.
+//!
+//! # Owner-thread enforcement
+//!
+//! The runtime records the [`ThreadId`] that created it and every public entry
+//! point (including `Drop`) asserts that the caller is on that thread. This
+//! turns a cross-thread use that escaped the compile-time `!Send + !Sync`
+//! bound into an immediate, diagnosable panic before any GC handle or
+//! `RefCell` is touched. `RuntimeCore` is `Clone`-free and `RuntimeOptions` is
+//! `Clone` but not `Copy`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use sinter_libjs::LibJsVm;
@@ -76,6 +86,13 @@ const fn frozen_host_property_attributes() -> PropertyAttributes {
 const ABORT_DEFAULT_MESSAGE: &str = "The operation was aborted";
 
 /// Options used when creating a [`RuntimeCore`].
+///
+/// The options are cheap to clone per worker but deliberately not `Copy`:
+///
+/// ```compile_fail
+/// fn require_copy<T: Copy>() {}
+/// require_copy::<sinter_core::RuntimeOptions>();
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeOptions {
     /// Optional JIT mode to freeze for this process before the first VM is
@@ -255,7 +272,21 @@ fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> &str {
 /// Field order is drop order (top to bottom). GC roots and the host execution
 /// context are dropped before the VM; the event loop is declared last so it
 /// outlives the VM, because `tuki_core_detach` runs the engine's `cancel`
-/// callbacks.
+/// callbacks. `owner` is declared last as well: it holds no resources and must
+/// never be moved ahead of `vm`/`event_loop`.
+///
+/// `RuntimeCore` is `!Send + !Sync`; moving it to another thread is a compile
+/// error:
+///
+/// ```compile_fail
+/// fn require_send<T: Send>() {}
+/// require_send::<sinter_core::RuntimeCore>();
+/// ```
+///
+/// ```compile_fail
+/// fn require_sync<T: Sync>() {}
+/// require_sync::<sinter_core::RuntimeCore>();
+/// ```
 pub struct RuntimeCore {
     /// Execution context created by realm initialization and left on the VM's
     /// stack as the host frame. Never read after construction; owned so it
@@ -290,6 +321,9 @@ pub struct RuntimeCore {
     /// (`RefCell`), no atomics; dropped after the event loop and holds no GC
     /// handles.
     metrics: Rc<RefCell<RuntimeMetrics>>,
+    /// Thread that created this runtime; every public entry point asserts it.
+    /// Declared last: no resources and never reordered before `vm`/`event_loop`.
+    owner: ThreadId,
 }
 
 impl RuntimeCore {
@@ -311,6 +345,7 @@ impl RuntimeCore {
     /// process mode, when the native endpoint cannot be attached, or when realm
     /// initialization throws.
     pub fn with_options(options: RuntimeOptions) -> Result<Self, SinterError> {
+        let owner = thread::current().id();
         let options = options.prepare()?;
 
         let (pending, completion_tx, completion_rx) = async_ops::create_channel();
@@ -351,6 +386,7 @@ impl RuntimeCore {
             vm,
             event_loop,
             metrics: Rc::new(RefCell::new(RuntimeMetrics::default())),
+            owner,
         })
     }
 
@@ -400,6 +436,7 @@ impl RuntimeCore {
         &mut self,
         extension: E,
     ) -> Result<(), SinterError> {
+        self.assert_owner();
         let name = extension.name();
         if self.extension_names.contains(&name) {
             return Err(SinterError::DuplicateExtension { name });
@@ -605,6 +642,7 @@ impl RuntimeCore {
     /// Returns [`SinterError::Parse`] for syntax errors and
     /// [`SinterError::Exception`] for an uncaught JavaScript exception.
     pub fn eval_script(&mut self, filename: &str, source: &str) -> Result<Value, SinterError> {
+        self.assert_owner();
         let eval_span = self.begin_metric_span();
         let engine = self.vm.vm();
         let realm = self.realm.cell();
@@ -643,7 +681,28 @@ impl RuntimeCore {
     ///
     /// Called automatically at the end of [`eval_script`](Self::eval_script)
     /// and [`poll_event_loop`](Self::poll_event_loop).
+    ///
+    /// # No per-checkpoint job budget
+    ///
+    /// The engine call drains the complete promise-job queue in one pass. The
+    /// pinned engine (`libjs-sys` `7d70988`) exposes no public "run one job"
+    /// or "run at most N jobs" API, and the two candidate workarounds were
+    /// evaluated in Week 11 and rejected:
+    ///
+    /// * overriding `set_host_enqueue_promise_job` to defer jobs beyond a
+    ///   budget cannot preserve `await`: an `await` in an async function
+    ///   drives `run_queued_promise_jobs_for_await`, which only drains the
+    ///   engine's internal queue and panics (`the awaited promise settled`) if
+    ///   the awaited reaction was deferred to the host;
+    /// * `request_interrupt()` poisons the VM for good, so it cannot be used
+    ///   on a reusable runtime.
+    ///
+    /// A budget is therefore **not** enforced (no silent truncation, no fake
+    /// constant); the limitation is tracked as gap `#1` and locked by the
+    /// large-job-chain regression test in `tests/runtime.rs`. Revisit if a
+    /// per-job hook lands upstream.
     pub fn drain_microtasks(&mut self) {
+        self.assert_owner();
         let span = self.begin_metric_span();
         self.vm.vm().run_queued_promise_jobs();
         self.end_microtask_drain(span);
@@ -657,6 +716,7 @@ impl RuntimeCore {
     /// the returned report is idle, no timers are armed and
     /// [`pending_promise_count`](Self::pending_promise_count) is zero.
     pub fn poll_event_loop(&mut self) -> PollReport {
+        self.assert_owner();
         let aborted = self.reap_aborted();
         let settled = self.drain_completions();
         let poll_span = self.begin_metric_span();
@@ -680,13 +740,11 @@ impl RuntimeCore {
     /// wake the wait immediately, and the wait is capped at the earliest
     /// timer deadline.
     pub fn wait_for_progress(&mut self, timeout: Duration) -> bool {
+        self.assert_owner();
         if !self.pending_completions.is_empty() {
             return true;
         }
-        let wait = match self.event_loop.next_deadline() {
-            Some(deadline) => timeout.min(deadline.saturating_duration_since(Instant::now())),
-            None => timeout,
-        };
+        let wait = bounded_wait(timeout, self.event_loop.next_deadline(), Instant::now());
         if wait.is_zero() {
             return false;
         }
@@ -713,6 +771,7 @@ impl RuntimeCore {
     /// currently borrowed, mirroring the tolerant settle path.
     #[must_use]
     pub fn abort_pending(&self, promise_id: u32) -> bool {
+        self.assert_owner();
         self.pending
             .try_borrow()
             .ok()
@@ -726,12 +785,14 @@ impl RuntimeCore {
     /// and move a clone to the thread that finishes the work.
     #[must_use]
     pub fn completion_sender(&self) -> CompletionSender {
+        self.assert_owner();
         self.completion_tx.clone()
     }
 
     /// Number of pending promises belonging to async ops.
     #[must_use]
     pub fn pending_promise_count(&self) -> usize {
+        self.assert_owner();
         self.pending.try_borrow().map_or(0, |pending| pending.len())
     }
 
@@ -872,6 +933,7 @@ impl RuntimeCore {
     /// Fails with [`SinterError::Exception`] when `ToString` throws (for
     /// example an object with a throwing `toString`).
     pub fn value_to_string(&self, value: Value) -> Result<String, SinterError> {
+        self.assert_owner();
         let engine = self.vm.vm();
         let utf16 = value
             .to_utf16_string(engine)
@@ -886,6 +948,7 @@ impl RuntimeCore {
     /// Fails with [`SinterError::OpStateBorrowed`] when called reentrantly from
     /// inside an active op dispatch.
     pub fn with_op_state<R>(&self, f: impl FnOnce(&mut OpState) -> R) -> Result<R, SinterError> {
+        self.assert_owner();
         let mut state = self
             .op_state
             .try_borrow_mut()
@@ -899,6 +962,7 @@ impl RuntimeCore {
     ///
     /// Fails with [`SinterError::OpStateBorrowed`] when the table is borrowed.
     pub fn take_resource<T: 'static>(&self, rid: u32) -> Result<Option<T>, SinterError> {
+        self.assert_owner();
         self.with_op_state(|state| state.take::<T>(rid))
     }
 
@@ -908,6 +972,7 @@ impl RuntimeCore {
     ///
     /// Fails with [`SinterError::OpStateBorrowed`] when the table is borrowed.
     pub fn resource_count(&self) -> Result<usize, SinterError> {
+        self.assert_owner();
         self.with_op_state(|state| state.len())
     }
 
@@ -917,12 +982,14 @@ impl RuntimeCore {
     /// [`Self::take_metrics`] resets them; they hold no GC handles.
     #[must_use]
     pub fn metrics(&self) -> RuntimeMetrics {
+        self.assert_owner();
         *self.metrics.borrow()
     }
 
     /// Returns the accumulated task-level timing counters and resets them to
     /// zero.
     pub fn take_metrics(&mut self) -> RuntimeMetrics {
+        self.assert_owner();
         std::mem::take(&mut *self.metrics.borrow_mut())
     }
 
@@ -971,29 +1038,34 @@ impl RuntimeCore {
     /// Registered ops.
     #[must_use]
     pub fn ops(&self) -> &OpRegistry {
+        self.assert_owner();
         &self.ops
     }
 
     /// Names of registered extensions in registration order.
     #[must_use]
     pub fn extension_names(&self) -> &[&'static str] {
+        self.assert_owner();
         &self.extension_names
     }
 
     /// JIT mode the process is running with.
     #[must_use]
     pub fn jit_mode(&self) -> JitMode {
+        self.assert_owner();
         jit::active_mode()
     }
 
     /// Host event loop state (timers, unsupported-op counters).
     #[must_use]
     pub fn event_loop(&self) -> &EventLoop {
+        self.assert_owner();
         &self.event_loop
     }
 
     /// The realm cell, for crate-internal engine helpers (module execution).
     pub(crate) fn realm_cell(&self) -> Gc<Realm> {
+        self.assert_owner();
         self.realm.cell()
     }
 
@@ -1007,7 +1079,34 @@ impl RuntimeCore {
     /// functionality that genuinely needs the raw engine.
     #[must_use]
     pub fn engine_vm(&self) -> &Vm {
+        self.assert_owner();
         self.vm.vm()
+    }
+
+    /// Thread that created and owns this runtime.
+    #[must_use]
+    pub fn owner_thread(&self) -> ThreadId {
+        self.assert_owner();
+        self.owner
+    }
+
+    /// Panics when called from a thread other than the owning one.
+    fn assert_owner(&self) {
+        assert_eq!(
+            thread::current().id(),
+            self.owner,
+            "RuntimeCore used from a thread other than its owner"
+        );
+    }
+}
+
+/// Caps a progress wait at the next timer deadline (if any), deterministically
+/// given `now`. Split out so zero-timeout and deadline-capping behaviour is
+/// unit-testable without sleeping.
+fn bounded_wait(timeout: Duration, next_deadline: Option<Instant>, now: Instant) -> Duration {
+    match next_deadline {
+        Some(deadline) => timeout.min(deadline.saturating_duration_since(now)),
+        None => timeout,
     }
 }
 
@@ -1051,8 +1150,54 @@ impl std::fmt::Debug for RuntimeCore {
 
 impl Drop for RuntimeCore {
     fn drop(&mut self) {
+        self.assert_owner();
         // Realm initialization left the host execution context on the VM's
         // stack; remove it before the context is freed in the field drops.
         let _ = self.vm.vm().pop_execution_context();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bounded_wait;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn bounded_wait_caps_at_deadline_and_zero_timeout_stays_zero() {
+        let now = Instant::now();
+        assert_eq!(
+            bounded_wait(Duration::ZERO, Some(now + Duration::from_secs(5)), now),
+            Duration::ZERO
+        );
+        assert_eq!(bounded_wait(Duration::ZERO, None, now), Duration::ZERO);
+        assert_eq!(
+            bounded_wait(Duration::from_secs(10), None, now),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            bounded_wait(
+                Duration::from_secs(10),
+                Some(now + Duration::from_millis(250)),
+                now
+            ),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            bounded_wait(
+                Duration::from_millis(50),
+                Some(now + Duration::from_secs(5)),
+                now
+            ),
+            Duration::from_millis(50)
+        );
+        assert_eq!(
+            bounded_wait(
+                Duration::from_secs(1),
+                Some(now - Duration::from_millis(1)),
+                now
+            ),
+            Duration::ZERO,
+            "a deadline already in the past never produces a wait"
+        );
     }
 }
