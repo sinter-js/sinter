@@ -366,6 +366,19 @@ impl RuntimeCore {
     /// expires the call fails with [`SinterError::Timeout`]; the runtime stays
     /// usable.
     ///
+    /// # Timeout semantics (not cancellation)
+    ///
+    /// Timeout only stops the host's wait for the evaluation promise. It does
+    /// **not** abort or cancel an already-dispatched top-level `await`
+    /// continuation: if an async op's promise settles later and the caller
+    /// drives `poll_event_loop` on this same `RuntimeCore`, the module's code
+    /// after `await` still resumes and its side effects still run on the
+    /// owning thread. Library callers that reuse a runtime after
+    /// [`SinterError::Timeout`] and require post-timeout isolation must drop
+    /// and rebuild the runtime instead (the `sinter run` CLI exits the
+    /// process). Locked by
+    /// `tests/modules.rs::timeout_with_unsettled_async_op_recovers_and_late_completion_settles_it`.
+    ///
     /// # Errors
     ///
     /// Same as [`Self::eval_module_graph`], plus [`SinterError::Timeout`].

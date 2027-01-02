@@ -29,7 +29,9 @@
 //!
 //! The owning thread is recorded when [`EventLoop::new`] runs. The three
 //! timer/diagnostic callbacks never touch the `RefCell` or the unsupported
-//! counters from another thread; they increment the internal `off_owner_calls`
+//! counters from another thread — nor do they even construct a `&LoopInner`
+//! reference on a non-owner thread (they read only the `Sync` `LoopHeader`
+//! fields through raw pointers); they increment the internal `off_owner_calls`
 //! counter instead, which [`EventLoop::off_owner_callback_count`] exposes for tests and
 //! diagnostics. A null context is tolerated by every callback and ignored.
 //!
@@ -223,32 +225,61 @@ impl WakeFlag {
     }
 }
 
-/// State addressed by the engine's callback context pointers.
-///
-/// Boxed by [`EventLoop`] and never moved while the VM is attached.
-struct LoopInner {
+/// Thread-safe prefix of [`LoopInner`]. Fields here are `Sync` (immutable after
+/// construction or atomic) and contain no `RefCell`, so off-owner callbacks can
+/// inspect/reject through raw pointers **without ever constructing a
+/// `&LoopInner` reference** (which would alias a `!Sync` `RefCell` across threads).
+struct LoopHeader {
     /// Thread that created the event loop; `schedule`/`cancel`/`unsupported`
-    /// are only honoured on it.
+    /// are only honoured on it. Never mutated after `Box` allocation.
     owner: ThreadId,
-    timers: RefCell<TimerSet>,
-    wake: WakeFlag,
-    unsupported_count: AtomicU32,
-    last_unsupported: AtomicU32,
     /// Number of `schedule`/`cancel`/`unsupported` callbacks rejected because
     /// they arrived on a non-owning thread.
     off_owner_calls: AtomicU32,
 }
 
-impl LoopInner {
-    /// Rejects a callback from a non-owning thread before it touches any
-    /// non-thread-safe state. Returns `true` when the call was rejected.
-    fn reject_off_owner(&self) -> bool {
-        if thread::current().id() == self.owner {
-            return false;
-        }
-        self.off_owner_calls.fetch_add(1, Ordering::Relaxed);
-        true
+/// State addressed by the engine's callback context pointers.
+///
+/// Boxed by [`EventLoop`] and never moved while the VM is attached.
+/// `header` is the first field, so a pointer to `LoopInner` and a pointer to
+/// its `header` share the same address.
+struct LoopInner {
+    header: LoopHeader,
+    timers: RefCell<TimerSet>,
+    wake: WakeFlag,
+    unsupported_count: AtomicU32,
+    last_unsupported: AtomicU32,
+}
+
+/// Validates `context` and rejects off-owner calls before forming any `&LoopInner`.
+///
+/// Returns `None` if the callback must do nothing (null context or non-owner
+/// thread). On the owner thread returns `Some(&LoopInner)` safely.
+///
+/// # Safety
+///
+/// `context` must be null or a pointer passed out by `EventLoop::host_endpoint`
+/// (kept alive by `EventLoop` until after `tuki_core_detach`).
+unsafe fn owner_loop_inner<'a>(context: *mut c_void) -> Option<&'a LoopInner> {
+    if context.is_null() {
+        return None;
     }
+    let inner_ptr = context.cast::<LoopInner>();
+    // SAFETY: `LoopInner` is non-null, properly aligned and lives for the
+    // duration of the VM attachment. `header` is its first field; only its
+    // `Sync` fields are read via raw pointers here.
+    let header_ptr = unsafe { std::ptr::addr_of!((*inner_ptr).header) };
+    let owner = unsafe { (*header_ptr).owner };
+    if thread::current().id() != owner {
+        unsafe {
+            (*header_ptr)
+                .off_owner_calls
+                .fetch_add(1, Ordering::Relaxed)
+        };
+        return None;
+    }
+    // Only now (confirmed owner thread) is it sound to form `&LoopInner`.
+    Some(unsafe { &*inner_ptr })
 }
 
 extern "C" fn host_schedule(
@@ -257,15 +288,10 @@ extern "C" fn host_schedule(
     interval_nanoseconds: u64,
     reload: bool,
 ) {
-    if context.is_null() {
+    // SAFETY: context comes from `host_endpoint` and outlives the VM attachment.
+    let Some(inner) = (unsafe { owner_loop_inner(context) }) else {
         return;
-    }
-    // SAFETY: the runtime passes the stable `LoopInner` pointer and keeps it
-    // alive until after `tuki_core_detach`.
-    let inner = unsafe { &*context.cast::<LoopInner>() };
-    if inner.reject_off_owner() {
-        return;
-    }
+    };
     // `try_borrow_mut` never panics; a reentrant call would otherwise abort
     // when unwinding across the C ABI.
     let Ok(mut timers) = inner.timers.try_borrow_mut() else {
@@ -280,14 +306,10 @@ extern "C" fn host_schedule(
 }
 
 extern "C" fn host_cancel(context: *mut c_void, id: isize) {
-    if context.is_null() {
-        return;
-    }
     // SAFETY: same contract as `host_schedule`.
-    let inner = unsafe { &*context.cast::<LoopInner>() };
-    if inner.reject_off_owner() {
+    let Some(inner) = (unsafe { owner_loop_inner(context) }) else {
         return;
-    }
+    };
     if let Ok(mut timers) = inner.timers.try_borrow_mut() {
         timers.cancel(id);
     }
@@ -305,14 +327,10 @@ extern "C" fn host_wake(wake_context: *mut c_void) {
 }
 
 extern "C" fn host_unsupported(context: *mut c_void, operation: u32) {
-    if context.is_null() {
-        return;
-    }
     // SAFETY: same contract as `host_schedule`.
-    let inner = unsafe { &*context.cast::<LoopInner>() };
-    if inner.reject_off_owner() {
+    let Some(inner) = (unsafe { owner_loop_inner(context) }) else {
         return;
-    }
+    };
     inner.unsupported_count.fetch_add(1, Ordering::Relaxed);
     inner.last_unsupported.store(operation, Ordering::Relaxed);
 }
@@ -328,12 +346,14 @@ impl EventLoop {
     pub fn new() -> Self {
         Self {
             inner: Box::new(LoopInner {
-                owner: thread::current().id(),
+                header: LoopHeader {
+                    owner: thread::current().id(),
+                    off_owner_calls: AtomicU32::new(0),
+                },
                 timers: RefCell::new(TimerSet::default()),
                 wake: WakeFlag::default(),
                 unsupported_count: AtomicU32::new(0),
                 last_unsupported: AtomicU32::new(0),
-                off_owner_calls: AtomicU32::new(0),
             }),
         }
     }
@@ -422,7 +442,7 @@ impl EventLoop {
     fn assert_owner(&self) {
         assert_eq!(
             thread::current().id(),
-            self.inner.owner,
+            self.inner.header.owner,
             "EventLoop used from a thread other than its owner"
         );
     }
@@ -430,14 +450,14 @@ impl EventLoop {
     /// Thread that created this event loop and owns its timer table.
     #[must_use]
     pub fn owner_thread(&self) -> ThreadId {
-        self.inner.owner
+        self.inner.header.owner
     }
 
     /// Number of `schedule`/`cancel`/`unsupported` callbacks rejected because
     /// they were called from a thread other than [`Self::owner_thread`].
     #[must_use]
     pub fn off_owner_callback_count(&self) -> u32 {
-        self.inner.off_owner_calls.load(Ordering::Relaxed)
+        self.inner.header.off_owner_calls.load(Ordering::Relaxed)
     }
 
     /// Number of timers currently armed.

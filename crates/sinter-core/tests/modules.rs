@@ -759,7 +759,7 @@ fn timeout_with_unsettled_async_op_recovers_and_late_completion_settles_it() {
         entry: 0,
         modules: vec![module(
             "tla-op-timeout.js",
-            "await hang(); export const never = true;",
+            "await hang(); globalThis.__tlaLateSideEffect = true; export const never = true;",
             &[],
             vec![],
             &[],
@@ -783,10 +783,22 @@ fn timeout_with_unsettled_async_op_recovers_and_late_completion_settles_it() {
         1,
         "the op's promise stays rooted until it is settled or the runtime is dropped"
     );
+    assert_eq!(
+        eval_string(
+            &mut core,
+            "globalThis.__tlaLateSideEffect === undefined ? 'pending' : 'ran'"
+        ),
+        "pending",
+        "continuation has not resumed before the late completion arrives"
+    );
     assert_eq!(eval_string(&mut core, "'usable'"), "usable");
 
-    // The late completion is still safely delivered to the (timed-out) op's
-    // pending promise on the owning thread and does not revive the module.
+    // Locked contract: timeout stops the host's wait ONLY; it does NOT abort or
+    // cancel the module's already-dispatched async continuation. Delivering the
+    // late completion on the owning thread settles the op promise AND resumes
+    // the module after `await`, running its remaining side effects. Library
+    // callers that need post-timeout side-effect isolation must drop and
+    // rebuild the RuntimeCore (the `sinter run` CLI exits the process instead).
     let promise_id = core
         .with_op_state(|state| state.extension::<u32>("hang_id").copied())
         .expect("op state")
@@ -797,9 +809,23 @@ fn timeout_with_unsettled_async_op_recovers_and_late_completion_settles_it() {
     let report = core.poll_event_loop();
     assert_eq!(report.promises_settled, 1);
     assert_eq!(core.pending_promise_count(), 0);
-    assert_eq!(
-        eval_string(&mut core, "typeof globalThis.__never"),
-        "undefined"
+    let mut resumed = false;
+    for _ in 0..16 {
+        if eval_string(
+            &mut core,
+            "globalThis.__tlaLateSideEffect === true ? 'ran' : 'pending'",
+        ) == "ran"
+        {
+            resumed = true;
+            break;
+        }
+        core.poll_event_loop();
+    }
+    assert!(
+        resumed,
+        "locked timeout semantics: late op completion resumes the timed-out TLA continuation \
+         on the owner thread (if the engine ever cancels it instead, update \
+         `eval_module_graph_with_timeout` docs and this test together)"
     );
     assert_eq!(eval_string(&mut core, "'still usable'"), "still usable");
 }

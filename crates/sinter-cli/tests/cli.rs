@@ -828,7 +828,7 @@ fn binary_reports_missing_entry_and_module_errors_with_nonzero_exit() {
 
 #[test]
 fn run_times_out_a_hanging_top_level_await() {
-    let server = TestServer::start(Duration::from_secs(2), "late");
+    let server = TestServer::start(Duration::from_secs(4), "late");
     let dir = tempfile::tempdir().expect("tempdir");
     write_file(
         dir.path(),
@@ -851,11 +851,13 @@ fn run_times_out_a_hanging_top_level_await() {
     let started = Instant::now();
     let error = run(&timed).expect_err("hanging fetch must hit the timeout");
     assert!(error.to_string().contains("timed out"), "{error}");
-    // Promptness guard: the 100 ms timeout must abort well before the 2 s
-    // upstream reply. 1.5 s leaves headroom for scheduler jitter on loaded
-    // hosts (observed 1.06 s wall at load ~7 on a 4-CPU machine).
+    // Promptness guard: the 100 ms timeout must abort well before the 4 s
+    // upstream reply. 2 s is 20x the timeout budget and leaves >580 ms headroom
+    // above the worst observed loaded wall (1.418 s at load ~9.8 on a 4-CPU host;
+    // 1.5 s left only ~5% margin there). The handler runs on a detached thread,
+    // so a 4 s delay does not slow TestServer drop.
     assert!(
-        started.elapsed() < Duration::from_millis(1500),
+        started.elapsed() < Duration::from_secs(2),
         "timeout must fire promptly, took {:?}",
         started.elapsed()
     );
