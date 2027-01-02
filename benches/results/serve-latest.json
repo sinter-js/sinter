@@ -1,6 +1,6 @@
 {
   "schema": "sinter-serve-bench-v1",
-  "generated_at": "2027-01-02T13:15:56+00:00",
+  "generated_at": "2027-01-02T15:41:26+00:00",
   "host": {
     "platform": "Linux-6.18.35-amd64-gxde-desktop-x86_64-with-glibc2.41",
     "machine": "x86_64",
@@ -10,15 +10,16 @@
     "bun": "1.3.14",
     "bun_probe_path": "/home/hokkotaru/.bun/bin/bun",
     "load_avg_start": [
-      7.1,
-      8.66,
-      9.37
+      9.92,
+      10.84,
+      11.26
     ],
     "load_avg_end": [
-      6.85,
-      8.59,
-      9.35
-    ]
+      10.01,
+      10.84,
+      11.26
+    ],
+    "window_classification": "high-load reference"
   },
   "workload": {
     "entry": "inline ping handler (new Response('pong', {headers}))",
@@ -44,318 +45,318 @@
       "workers": 1,
       "binary": "/media/hokkotaru/GXDE-Ntfs/jsyxs/target/release/sinter",
       "load_avg_before": [
-        7.1,
-        8.66,
-        9.37
+        9.92,
+        10.84,
+        11.26
       ],
       "load_avg_after": [
-        7.1,
-        8.66,
-        9.37
+        9.92,
+        10.84,
+        11.26
       ],
       "cold_start": {
         "startup_ms": {
           "count": 8,
           "unit": "ms",
-          "min": 38.04,
-          "p50": 45.178,
-          "p99": 67.215,
-          "p999": 67.215,
-          "max": 67.215,
-          "mean": 49.012
+          "min": 44.538,
+          "p50": 71.81,
+          "p99": 207.524,
+          "p999": 207.524,
+          "max": 207.524,
+          "mean": 94.618
         },
         "first_request_ms": {
           "count": 8,
           "unit": "ms",
-          "min": 44.858,
-          "p50": 51.98,
-          "p99": 102.823,
-          "p999": 102.823,
-          "max": 102.823,
-          "mean": 62.412
+          "min": 51.957,
+          "p50": 81.105,
+          "p99": 289.836,
+          "p999": 289.836,
+          "max": 289.836,
+          "mean": 120.172
         },
         "raw": {
           "startup_samples_ms": [
-            58.211,
-            52.825,
-            38.04,
-            43.823,
-            45.503,
-            67.215,
-            45.178,
-            41.298
+            145.37,
+            86.359,
+            53.561,
+            90.912,
+            71.81,
+            44.538,
+            56.873,
+            207.524
           ],
           "first_request_samples_ms": [
-            102.823,
-            60.887,
-            44.858,
-            51.683,
-            51.19,
-            83.269,
-            52.602,
-            51.98
+            206.588,
+            98.579,
+            64.148,
+            103.177,
+            81.105,
+            51.957,
+            65.984,
+            289.836
           ],
           "metrics_samples": [
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:36643",
+              "listen": "127.0.0.1:34053",
               "workers": 1,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 24.863975,
-                "teardown_reclaim_ms": 2.447457
+                "startup_ms": 91.55109999999999,
+                "teardown_reclaim_ms": 1.774171
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 9.191362999999999,
-                "microtask_drain_ms": 0.002332
+                "js_eval_ms": 12.689415,
+                "microtask_drain_ms": 0.001418
               },
-              "rss_peak_kb": 22180,
+              "rss_peak_kb": 23340,
               "per_worker": [
                 {
                   "worker": 0,
                   "requests": 1,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 24.863975,
-                  "teardown_reclaim_ms": 2.447457,
+                  "startup_ms": 91.55109999999999,
+                  "teardown_reclaim_ms": 1.774171,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
-                    "js_eval_ms": 9.191362999999999,
-                    "microtask_drain_ms": 0.002332
+                    "js_eval_ms": 12.689415,
+                    "microtask_drain_ms": 0.001418
                   }
                 }
               ]
             },
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:39263",
+              "listen": "127.0.0.1:37409",
               "workers": 1,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 20.801221,
-                "teardown_reclaim_ms": 1.41505
+                "startup_ms": 53.661175,
+                "teardown_reclaim_ms": 1.998583
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 7.170432,
-                "microtask_drain_ms": 0.0010979999999999998
+                "js_eval_ms": 9.628262,
+                "microtask_drain_ms": 0.001788
               },
-              "rss_peak_kb": 22096,
+              "rss_peak_kb": 23348,
               "per_worker": [
                 {
                   "worker": 0,
                   "requests": 1,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 20.801221,
-                  "teardown_reclaim_ms": 1.41505,
+                  "startup_ms": 53.661175,
+                  "teardown_reclaim_ms": 1.998583,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
-                    "js_eval_ms": 7.170432,
-                    "microtask_drain_ms": 0.0010979999999999998
+                    "js_eval_ms": 9.628262,
+                    "microtask_drain_ms": 0.001788
                   }
                 }
               ]
             },
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:35417",
+              "listen": "127.0.0.1:39857",
               "workers": 1,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 17.801814,
-                "teardown_reclaim_ms": 2.4699079999999998
+                "startup_ms": 23.836151,
+                "teardown_reclaim_ms": 2.277698
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 5.608544,
-                "microtask_drain_ms": 0.001543
+                "js_eval_ms": 9.219817,
+                "microtask_drain_ms": 0.001405
               },
-              "rss_peak_kb": 22004,
+              "rss_peak_kb": 23124,
               "per_worker": [
                 {
                   "worker": 0,
                   "requests": 1,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 17.801814,
-                  "teardown_reclaim_ms": 2.4699079999999998,
+                  "startup_ms": 23.836151,
+                  "teardown_reclaim_ms": 2.277698,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
-                    "js_eval_ms": 5.608544,
-                    "microtask_drain_ms": 0.001543
+                    "js_eval_ms": 9.219817,
+                    "microtask_drain_ms": 0.001405
                   }
                 }
               ]
             },
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:42471",
+              "listen": "127.0.0.1:44961",
               "workers": 1,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 22.550263,
-                "teardown_reclaim_ms": 1.7910039999999998
+                "startup_ms": 24.949854000000002,
+                "teardown_reclaim_ms": 1.961998
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 6.090789999999999,
-                "microtask_drain_ms": 0.001614
+                "js_eval_ms": 10.056056,
+                "microtask_drain_ms": 0.002044
               },
-              "rss_peak_kb": 21880,
+              "rss_peak_kb": 23144,
               "per_worker": [
                 {
                   "worker": 0,
                   "requests": 1,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 22.550263,
-                  "teardown_reclaim_ms": 1.7910039999999998,
+                  "startup_ms": 24.949854000000002,
+                  "teardown_reclaim_ms": 1.961998,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
-                    "js_eval_ms": 6.090789999999999,
-                    "microtask_drain_ms": 0.001614
+                    "js_eval_ms": 10.056056,
+                    "microtask_drain_ms": 0.002044
                   }
                 }
               ]
             },
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:39081",
+              "listen": "127.0.0.1:33579",
               "workers": 1,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 19.449379,
-                "teardown_reclaim_ms": 2.355616
+                "startup_ms": 32.23637,
+                "teardown_reclaim_ms": 1.271979
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 4.70697,
-                "microtask_drain_ms": 0.002003
+                "js_eval_ms": 6.498597,
+                "microtask_drain_ms": 0.001029
               },
-              "rss_peak_kb": 21912,
+              "rss_peak_kb": 23152,
               "per_worker": [
                 {
                   "worker": 0,
                   "requests": 1,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 19.449379,
-                  "teardown_reclaim_ms": 2.355616,
+                  "startup_ms": 32.23637,
+                  "teardown_reclaim_ms": 1.271979,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
-                    "js_eval_ms": 4.70697,
-                    "microtask_drain_ms": 0.002003
+                    "js_eval_ms": 6.498597,
+                    "microtask_drain_ms": 0.001029
                   }
                 }
               ]
             },
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:45765",
+              "listen": "127.0.0.1:35271",
               "workers": 1,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 43.104715,
-                "teardown_reclaim_ms": 5.438337
+                "startup_ms": 18.576661,
+                "teardown_reclaim_ms": 2.521443
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 13.035532,
-                "microtask_drain_ms": 0.00743
+                "js_eval_ms": 5.999062,
+                "microtask_drain_ms": 0.001243
               },
-              "rss_peak_kb": 22032,
+              "rss_peak_kb": 23272,
               "per_worker": [
                 {
                   "worker": 0,
                   "requests": 1,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 43.104715,
-                  "teardown_reclaim_ms": 5.438337,
+                  "startup_ms": 18.576661,
+                  "teardown_reclaim_ms": 2.521443,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
-                    "js_eval_ms": 13.035532,
-                    "microtask_drain_ms": 0.00743
+                    "js_eval_ms": 5.999062,
+                    "microtask_drain_ms": 0.001243
                   }
                 }
               ]
             },
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:40361",
+              "listen": "127.0.0.1:44909",
               "workers": 1,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 20.90545,
-                "teardown_reclaim_ms": 2.63421
+                "startup_ms": 30.947495,
+                "teardown_reclaim_ms": 3.5270610000000002
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 5.230751,
-                "microtask_drain_ms": 0.001576
+                "js_eval_ms": 7.724025,
+                "microtask_drain_ms": 0.002401
               },
-              "rss_peak_kb": 22288,
+              "rss_peak_kb": 22988,
               "per_worker": [
                 {
                   "worker": 0,
                   "requests": 1,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 20.90545,
-                  "teardown_reclaim_ms": 2.63421,
+                  "startup_ms": 30.947495,
+                  "teardown_reclaim_ms": 3.5270610000000002,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
-                    "js_eval_ms": 5.230751,
-                    "microtask_drain_ms": 0.001576
+                    "js_eval_ms": 7.724025,
+                    "microtask_drain_ms": 0.002401
                   }
                 }
               ]
             },
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:34401",
+              "listen": "127.0.0.1:43043",
               "workers": 1,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 16.479843000000002,
-                "teardown_reclaim_ms": 1.657954
+                "startup_ms": 111.676897,
+                "teardown_reclaim_ms": 12.214497
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 6.952573,
-                "microtask_drain_ms": 0.002735
+                "js_eval_ms": 77.045582,
+                "microtask_drain_ms": 0.002423
               },
-              "rss_peak_kb": 22096,
+              "rss_peak_kb": 23164,
               "per_worker": [
                 {
                   "worker": 0,
                   "requests": 1,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 16.479843000000002,
-                  "teardown_reclaim_ms": 1.657954,
+                  "startup_ms": 111.676897,
+                  "teardown_reclaim_ms": 12.214497,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
-                    "js_eval_ms": 6.952573,
-                    "microtask_drain_ms": 0.002735
+                    "js_eval_ms": 77.045582,
+                    "microtask_drain_ms": 0.002423
                   }
                 }
               ]
@@ -369,150 +370,150 @@
         "request_latency_ms": {
           "count": 100,
           "unit": "ms",
-          "min": 0.908,
-          "p50": 1.878,
-          "p99": 3.972,
-          "p999": 7.021,
-          "max": 7.021,
-          "mean": 2.099
+          "min": 1.146,
+          "p50": 2.762,
+          "p99": 11.366,
+          "p999": 12.364,
+          "max": 12.364,
+          "mean": 3.563
         },
-        "vmhwm_kb_during_serving": 23536,
-        "metrics_rss_peak_kb": 23232,
+        "vmhwm_kb_during_serving": 24312,
+        "metrics_rss_peak_kb": 24204,
         "serve_metrics": {
           "schema": "sinter-serve-v1",
-          "listen": "127.0.0.1:39803",
+          "listen": "127.0.0.1:36721",
           "workers": 1,
           "requests": 102,
           "lifecycle": {
-            "startup_ms": 18.251864,
-            "teardown_reclaim_ms": 3.684503
+            "startup_ms": 26.131305,
+            "teardown_reclaim_ms": 3.826232
           },
           "runtime": {
             "queue_wait_ms": 0.0,
             "op_marshal_ms": 0.0,
-            "js_eval_ms": 91.50317500000001,
-            "microtask_drain_ms": 0.150819
+            "js_eval_ms": 120.34074,
+            "microtask_drain_ms": 0.14646599999999999
           },
-          "rss_peak_kb": 23232,
+          "rss_peak_kb": 24204,
           "per_worker": [
             {
               "worker": 0,
               "requests": 102,
               "handler_thread_owner": true,
               "runtime_drop_thread_owner": true,
-              "startup_ms": 18.251864,
-              "teardown_reclaim_ms": 3.684503,
+              "startup_ms": 26.131305,
+              "teardown_reclaim_ms": 3.826232,
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 91.50317500000001,
-                "microtask_drain_ms": 0.150819
+                "js_eval_ms": 120.34074,
+                "microtask_drain_ms": 0.14646599999999999
               }
             }
           ]
         },
         "raw": {
           "request_latencies_ms": [
-            1.719,
-            1.796,
-            2.396,
-            2.463,
-            1.795,
-            1.569,
-            1.673,
-            2.321,
-            1.49,
-            1.122,
-            1.025,
-            1.161,
-            3.195,
-            1.58,
-            2.197,
-            1.76,
-            3.972,
-            1.386,
-            1.104,
-            1.168,
-            3.955,
-            2.561,
-            2.712,
-            2.582,
-            1.301,
-            1.12,
-            0.943,
-            0.908,
-            2.014,
-            2.735,
-            2.799,
-            1.582,
-            1.332,
-            1.273,
-            1.253,
-            1.015,
-            1.231,
-            1.978,
-            3.685,
-            1.938,
-            2.982,
-            2.135,
-            1.307,
-            1.476,
-            1.522,
-            3.322,
-            2.462,
-            3.756,
-            1.971,
-            1.808,
-            1.837,
-            1.455,
-            1.413,
-            2.983,
-            2.826,
-            2.44,
-            3.113,
-            2.511,
-            2.121,
-            1.884,
-            2.132,
-            1.795,
-            1.772,
-            2.222,
-            2.737,
-            3.012,
-            3.702,
-            2.796,
-            3.967,
-            1.878,
-            1.372,
-            1.645,
-            2.592,
-            7.021,
-            3.117,
-            3.335,
-            1.454,
-            1.386,
-            2.602,
-            2.178,
+            2.266,
+            2.586,
+            2.303,
+            3.834,
+            10.485,
+            12.364,
+            5.445,
+            11.366,
+            9.613,
+            11.28,
+            2.145,
+            2.421,
+            6.596,
+            6.809,
+            2.767,
+            6.478,
+            3.45,
+            2.125,
+            1.726,
+            1.465,
             1.532,
-            2.268,
-            2.962,
-            1.459,
-            1.208,
-            1.093,
-            1.082,
-            2.461,
-            2.563,
-            1.674,
-            2.018,
-            3.181,
-            1.246,
-            1.194,
-            1.081,
-            0.938,
-            2.696,
-            1.582,
-            2.17,
-            1.687
+            5.897,
+            5.125,
+            5.004,
+            6.436,
+            6.113,
+            8.199,
+            4.606,
+            2.03,
+            3.882,
+            1.714,
+            1.894,
+            2.745,
+            2.123,
+            2.339,
+            1.72,
+            3.556,
+            1.746,
+            1.876,
+            4.078,
+            2.193,
+            4.353,
+            1.806,
+            1.651,
+            1.858,
+            6.088,
+            3.022,
+            4.056,
+            1.671,
+            1.564,
+            5.339,
+            4.277,
+            2.42,
+            2.703,
+            1.865,
+            6.322,
+            2.889,
+            1.651,
+            3.367,
+            2.762,
+            5.148,
+            2.266,
+            1.366,
+            1.314,
+            1.487,
+            1.255,
+            1.146,
+            1.203,
+            1.167,
+            2.556,
+            3.208,
+            2.994,
+            1.959,
+            2.181,
+            1.887,
+            1.752,
+            3.049,
+            7.966,
+            2.871,
+            1.995,
+            1.82,
+            2.715,
+            4.12,
+            3.78,
+            4.074,
+            1.685,
+            2.537,
+            1.525,
+            1.584,
+            3.173,
+            3.01,
+            4.857,
+            3.14,
+            3.279,
+            4.427,
+            5.385,
+            3.637,
+            4.981,
+            3.123,
+            2.661
           ]
         }
       }
@@ -523,134 +524,87 @@
       "workers": 2,
       "binary": "/media/hokkotaru/GXDE-Ntfs/jsyxs/target/release/sinter",
       "load_avg_before": [
-        7.1,
-        8.66,
-        9.37
+        9.92,
+        10.84,
+        11.26
       ],
       "load_avg_after": [
-        7.1,
-        8.66,
-        9.37
+        10.01,
+        10.84,
+        11.26
       ],
       "cold_start": {
         "startup_ms": {
           "count": 8,
           "unit": "ms",
-          "min": 42.351,
-          "p50": 47.343,
-          "p99": 69.396,
-          "p999": 69.396,
-          "max": 69.396,
-          "mean": 52.489
+          "min": 60.905,
+          "p50": 105.146,
+          "p99": 192.571,
+          "p999": 192.571,
+          "max": 192.571,
+          "mean": 114.828
         },
         "first_request_ms": {
           "count": 8,
           "unit": "ms",
-          "min": 51.014,
-          "p50": 57.38,
-          "p99": 79.219,
-          "p999": 79.219,
-          "max": 79.219,
-          "mean": 62.581
+          "min": 75.074,
+          "p50": 124.369,
+          "p99": 261.14,
+          "p999": 261.14,
+          "max": 261.14,
+          "mean": 137.673
         },
         "raw": {
           "startup_samples_ms": [
-            58.418,
-            45.86,
-            58.228,
-            42.351,
-            42.78,
-            69.396,
-            55.539,
-            47.343
+            140.57,
+            135.703,
+            66.766,
+            60.905,
+            100.294,
+            116.669,
+            105.146,
+            192.571
           ],
           "first_request_samples_ms": [
-            70.352,
-            55.455,
-            69.015,
-            51.014,
-            57.38,
-            79.219,
-            64.378,
-            53.832
+            163.267,
+            146.577,
+            79.575,
+            75.074,
+            112.229,
+            139.153,
+            124.369,
+            261.14
           ],
           "metrics_samples": [
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:39573",
+              "listen": "127.0.0.1:43083",
               "workers": 2,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 58.119397000000006,
-                "teardown_reclaim_ms": 5.065265
+                "startup_ms": 143.255348,
+                "teardown_reclaim_ms": 5.671897
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 10.526781000000001,
-                "microtask_drain_ms": 0.0028179999999999998
+                "js_eval_ms": 20.172888,
+                "microtask_drain_ms": 0.0026939999999999998
               },
-              "rss_peak_kb": 25676,
-              "per_worker": [
-                {
-                  "worker": 0,
-                  "requests": 0,
-                  "handler_thread_owner": true,
-                  "runtime_drop_thread_owner": true,
-                  "startup_ms": 28.516378,
-                  "teardown_reclaim_ms": 3.274809,
-                  "runtime": {
-                    "queue_wait_ms": 0.0,
-                    "op_marshal_ms": 0.0,
-                    "js_eval_ms": 0.0,
-                    "microtask_drain_ms": 0.0
-                  }
-                },
-                {
-                  "worker": 1,
-                  "requests": 1,
-                  "handler_thread_owner": true,
-                  "runtime_drop_thread_owner": true,
-                  "startup_ms": 29.603019,
-                  "teardown_reclaim_ms": 1.790456,
-                  "runtime": {
-                    "queue_wait_ms": 0.0,
-                    "op_marshal_ms": 0.0,
-                    "js_eval_ms": 10.526781000000001,
-                    "microtask_drain_ms": 0.0028179999999999998
-                  }
-                }
-              ]
-            },
-            {
-              "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:37231",
-              "workers": 2,
-              "requests": 1,
-              "lifecycle": {
-                "startup_ms": 51.53534,
-                "teardown_reclaim_ms": 1.99546
-              },
-              "runtime": {
-                "queue_wait_ms": 0.0,
-                "op_marshal_ms": 0.0,
-                "js_eval_ms": 8.38715,
-                "microtask_drain_ms": 0.0042320000000000005
-              },
-              "rss_peak_kb": 25300,
+              "rss_peak_kb": 26676,
               "per_worker": [
                 {
                   "worker": 0,
                   "requests": 1,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 27.051617999999998,
-                  "teardown_reclaim_ms": 1.096741,
+                  "startup_ms": 73.252762,
+                  "teardown_reclaim_ms": 4.106066,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
-                    "js_eval_ms": 8.38715,
-                    "microtask_drain_ms": 0.0042320000000000005
+                    "js_eval_ms": 20.172888,
+                    "microtask_drain_ms": 0.0026939999999999998
                   }
                 },
                 {
@@ -658,8 +612,8 @@
                   "requests": 0,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 24.483722,
-                  "teardown_reclaim_ms": 0.8987189999999999,
+                  "startup_ms": 70.00258600000001,
+                  "teardown_reclaim_ms": 1.565831,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
@@ -671,75 +625,75 @@
             },
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:46593",
+              "listen": "127.0.0.1:38333",
               "workers": 2,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 40.500933,
-                "teardown_reclaim_ms": 5.918480000000001
+                "startup_ms": 166.50594199999998,
+                "teardown_reclaim_ms": 16.301292
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 7.872946000000001,
-                "microtask_drain_ms": 0.0018750000000000001
+                "js_eval_ms": 9.207289000000001,
+                "microtask_drain_ms": 0.00193
               },
-              "rss_peak_kb": 25176,
+              "rss_peak_kb": 26468,
               "per_worker": [
                 {
                   "worker": 0,
+                  "requests": 1,
+                  "handler_thread_owner": true,
+                  "runtime_drop_thread_owner": true,
+                  "startup_ms": 85.95718600000001,
+                  "teardown_reclaim_ms": 6.84373,
+                  "runtime": {
+                    "queue_wait_ms": 0.0,
+                    "op_marshal_ms": 0.0,
+                    "js_eval_ms": 9.207289000000001,
+                    "microtask_drain_ms": 0.00193
+                  }
+                },
+                {
+                  "worker": 1,
                   "requests": 0,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 20.449724999999997,
-                  "teardown_reclaim_ms": 3.6844170000000003,
+                  "startup_ms": 80.548756,
+                  "teardown_reclaim_ms": 9.457562,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
                     "js_eval_ms": 0.0,
                     "microtask_drain_ms": 0.0
-                  }
-                },
-                {
-                  "worker": 1,
-                  "requests": 1,
-                  "handler_thread_owner": true,
-                  "runtime_drop_thread_owner": true,
-                  "startup_ms": 20.051208000000003,
-                  "teardown_reclaim_ms": 2.234063,
-                  "runtime": {
-                    "queue_wait_ms": 0.0,
-                    "op_marshal_ms": 0.0,
-                    "js_eval_ms": 7.872946000000001,
-                    "microtask_drain_ms": 0.0018750000000000001
                   }
                 }
               ]
             },
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:38505",
+              "listen": "127.0.0.1:46293",
               "workers": 2,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 39.043189999999996,
-                "teardown_reclaim_ms": 3.5567509999999998
+                "startup_ms": 56.608236,
+                "teardown_reclaim_ms": 8.031475
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 6.960151000000001,
-                "microtask_drain_ms": 0.001536
+                "js_eval_ms": 10.522999,
+                "microtask_drain_ms": 0.001757
               },
-              "rss_peak_kb": 25360,
+              "rss_peak_kb": 26636,
               "per_worker": [
                 {
                   "worker": 0,
                   "requests": 0,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 17.917262,
-                  "teardown_reclaim_ms": 1.162658,
+                  "startup_ms": 24.956709,
+                  "teardown_reclaim_ms": 4.118178,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
@@ -752,41 +706,41 @@
                   "requests": 1,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 21.125928,
-                  "teardown_reclaim_ms": 2.394093,
+                  "startup_ms": 31.651526999999998,
+                  "teardown_reclaim_ms": 3.9132969999999996,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
-                    "js_eval_ms": 6.960151000000001,
-                    "microtask_drain_ms": 0.001536
+                    "js_eval_ms": 10.522999,
+                    "microtask_drain_ms": 0.001757
                   }
                 }
               ]
             },
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:41607",
+              "listen": "127.0.0.1:33849",
               "workers": 2,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 39.878947,
-                "teardown_reclaim_ms": 14.009872
+                "startup_ms": 63.354638,
+                "teardown_reclaim_ms": 8.083853
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 7.415871999999999,
-                "microtask_drain_ms": 0.001397
+                "js_eval_ms": 12.652732,
+                "microtask_drain_ms": 0.002006
               },
-              "rss_peak_kb": 25204,
+              "rss_peak_kb": 26644,
               "per_worker": [
                 {
                   "worker": 0,
                   "requests": 0,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 21.211897,
-                  "teardown_reclaim_ms": 8.509522,
+                  "startup_ms": 32.158538,
+                  "teardown_reclaim_ms": 1.393275,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
@@ -799,41 +753,41 @@
                   "requests": 1,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 18.66705,
-                  "teardown_reclaim_ms": 5.50035,
+                  "startup_ms": 31.1961,
+                  "teardown_reclaim_ms": 6.690578,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
-                    "js_eval_ms": 7.415871999999999,
-                    "microtask_drain_ms": 0.001397
+                    "js_eval_ms": 12.652732,
+                    "microtask_drain_ms": 0.002006
                   }
                 }
               ]
             },
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:36521",
+              "listen": "127.0.0.1:39977",
               "workers": 2,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 63.82860899999999,
-                "teardown_reclaim_ms": 3.6608029999999996
+                "startup_ms": 62.564432000000004,
+                "teardown_reclaim_ms": 7.978136
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 6.9655689999999995,
-                "microtask_drain_ms": 0.00179
+                "js_eval_ms": 10.101104,
+                "microtask_drain_ms": 0.001727
               },
-              "rss_peak_kb": 25528,
+              "rss_peak_kb": 26644,
               "per_worker": [
                 {
                   "worker": 0,
                   "requests": 0,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 30.795811999999998,
-                  "teardown_reclaim_ms": 1.546706,
+                  "startup_ms": 30.14221,
+                  "teardown_reclaim_ms": 3.10961,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
@@ -846,41 +800,41 @@
                   "requests": 1,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 33.032797,
-                  "teardown_reclaim_ms": 2.114097,
+                  "startup_ms": 32.422222,
+                  "teardown_reclaim_ms": 4.868526,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
-                    "js_eval_ms": 6.9655689999999995,
-                    "microtask_drain_ms": 0.00179
+                    "js_eval_ms": 10.101104,
+                    "microtask_drain_ms": 0.001727
                   }
                 }
               ]
             },
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:39015",
+              "listen": "127.0.0.1:42571",
               "workers": 2,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 48.748323000000006,
-                "teardown_reclaim_ms": 5.241859
+                "startup_ms": 125.987292,
+                "teardown_reclaim_ms": 9.378072
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 7.650851,
-                "microtask_drain_ms": 0.001271
+                "js_eval_ms": 21.277213,
+                "microtask_drain_ms": 0.0013260000000000001
               },
-              "rss_peak_kb": 24976,
+              "rss_peak_kb": 26596,
               "per_worker": [
                 {
                   "worker": 0,
                   "requests": 0,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 22.814683,
-                  "teardown_reclaim_ms": 1.608453,
+                  "startup_ms": 63.889712,
+                  "teardown_reclaim_ms": 2.90652,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
@@ -893,60 +847,107 @@
                   "requests": 1,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 25.93364,
-                  "teardown_reclaim_ms": 3.633406,
+                  "startup_ms": 62.09758,
+                  "teardown_reclaim_ms": 6.471552,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
-                    "js_eval_ms": 7.650851,
-                    "microtask_drain_ms": 0.001271
+                    "js_eval_ms": 21.277213,
+                    "microtask_drain_ms": 0.0013260000000000001
                   }
                 }
               ]
             },
             {
               "schema": "sinter-serve-v1",
-              "listen": "127.0.0.1:46211",
+              "listen": "127.0.0.1:39655",
               "workers": 2,
               "requests": 1,
               "lifecycle": {
-                "startup_ms": 51.014201,
-                "teardown_reclaim_ms": 3.689123
+                "startup_ms": 93.281768,
+                "teardown_reclaim_ms": 6.933311
               },
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 5.498658,
-                "microtask_drain_ms": 0.001939
+                "js_eval_ms": 17.843006000000003,
+                "microtask_drain_ms": 0.001248
               },
-              "rss_peak_kb": 25432,
+              "rss_peak_kb": 26712,
               "per_worker": [
                 {
                   "worker": 0,
-                  "requests": 1,
-                  "handler_thread_owner": true,
-                  "runtime_drop_thread_owner": true,
-                  "startup_ms": 25.678923,
-                  "teardown_reclaim_ms": 1.9026640000000001,
-                  "runtime": {
-                    "queue_wait_ms": 0.0,
-                    "op_marshal_ms": 0.0,
-                    "js_eval_ms": 5.498658,
-                    "microtask_drain_ms": 0.001939
-                  }
-                },
-                {
-                  "worker": 1,
                   "requests": 0,
                   "handler_thread_owner": true,
                   "runtime_drop_thread_owner": true,
-                  "startup_ms": 25.335278,
-                  "teardown_reclaim_ms": 1.786459,
+                  "startup_ms": 46.731677,
+                  "teardown_reclaim_ms": 2.681464,
                   "runtime": {
                     "queue_wait_ms": 0.0,
                     "op_marshal_ms": 0.0,
                     "js_eval_ms": 0.0,
                     "microtask_drain_ms": 0.0
+                  }
+                },
+                {
+                  "worker": 1,
+                  "requests": 1,
+                  "handler_thread_owner": true,
+                  "runtime_drop_thread_owner": true,
+                  "startup_ms": 46.550091,
+                  "teardown_reclaim_ms": 4.251847,
+                  "runtime": {
+                    "queue_wait_ms": 0.0,
+                    "op_marshal_ms": 0.0,
+                    "js_eval_ms": 17.843006000000003,
+                    "microtask_drain_ms": 0.001248
+                  }
+                }
+              ]
+            },
+            {
+              "schema": "sinter-serve-v1",
+              "listen": "127.0.0.1:36881",
+              "workers": 2,
+              "requests": 1,
+              "lifecycle": {
+                "startup_ms": 216.800134,
+                "teardown_reclaim_ms": 26.218922
+              },
+              "runtime": {
+                "queue_wait_ms": 0.0,
+                "op_marshal_ms": 0.0,
+                "js_eval_ms": 62.941433,
+                "microtask_drain_ms": 0.001435
+              },
+              "rss_peak_kb": 26584,
+              "per_worker": [
+                {
+                  "worker": 0,
+                  "requests": 0,
+                  "handler_thread_owner": true,
+                  "runtime_drop_thread_owner": true,
+                  "startup_ms": 79.62669,
+                  "teardown_reclaim_ms": 14.067921,
+                  "runtime": {
+                    "queue_wait_ms": 0.0,
+                    "op_marshal_ms": 0.0,
+                    "js_eval_ms": 0.0,
+                    "microtask_drain_ms": 0.0
+                  }
+                },
+                {
+                  "worker": 1,
+                  "requests": 1,
+                  "handler_thread_owner": true,
+                  "runtime_drop_thread_owner": true,
+                  "startup_ms": 137.17344400000002,
+                  "teardown_reclaim_ms": 12.151000999999999,
+                  "runtime": {
+                    "queue_wait_ms": 0.0,
+                    "op_marshal_ms": 0.0,
+                    "js_eval_ms": 62.941433,
+                    "microtask_drain_ms": 0.001435
                   }
                 }
               ]
@@ -960,164 +961,164 @@
         "request_latency_ms": {
           "count": 100,
           "unit": "ms",
-          "min": 0.861,
-          "p50": 1.96,
-          "p99": 5.404,
-          "p999": 5.479,
-          "max": 5.479,
-          "mean": 2.331
+          "min": 1.148,
+          "p50": 2.837,
+          "p99": 12.198,
+          "p999": 30.137,
+          "max": 30.137,
+          "mean": 3.795
         },
-        "vmhwm_kb_during_serving": 27140,
-        "metrics_rss_peak_kb": 26948,
+        "vmhwm_kb_during_serving": 27988,
+        "metrics_rss_peak_kb": 27980,
         "serve_metrics": {
           "schema": "sinter-serve-v1",
-          "listen": "127.0.0.1:33711",
+          "listen": "127.0.0.1:38749",
           "workers": 2,
           "requests": 102,
           "lifecycle": {
-            "startup_ms": 46.307061,
-            "teardown_reclaim_ms": 4.037424000000001
+            "startup_ms": 158.111938,
+            "teardown_reclaim_ms": 7.170833
           },
           "runtime": {
             "queue_wait_ms": 0.0,
             "op_marshal_ms": 0.0,
-            "js_eval_ms": 112.404588,
-            "microtask_drain_ms": 0.180958
+            "js_eval_ms": 166.913048,
+            "microtask_drain_ms": 0.145127
           },
-          "rss_peak_kb": 26948,
+          "rss_peak_kb": 27980,
           "per_worker": [
             {
               "worker": 0,
-              "requests": 38,
+              "requests": 44,
               "handler_thread_owner": true,
               "runtime_drop_thread_owner": true,
-              "startup_ms": 23.835203999999997,
-              "teardown_reclaim_ms": 1.9923430000000002,
+              "startup_ms": 79.11509099999999,
+              "teardown_reclaim_ms": 4.290104,
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 39.637455,
-                "microtask_drain_ms": 0.075108
+                "js_eval_ms": 70.025897,
+                "microtask_drain_ms": 0.059379999999999995
               }
             },
             {
               "worker": 1,
-              "requests": 64,
+              "requests": 58,
               "handler_thread_owner": true,
               "runtime_drop_thread_owner": true,
-              "startup_ms": 22.471857,
-              "teardown_reclaim_ms": 2.0450809999999997,
+              "startup_ms": 78.99684699999999,
+              "teardown_reclaim_ms": 2.8807289999999997,
               "runtime": {
                 "queue_wait_ms": 0.0,
                 "op_marshal_ms": 0.0,
-                "js_eval_ms": 72.767133,
-                "microtask_drain_ms": 0.10585
+                "js_eval_ms": 96.887151,
+                "microtask_drain_ms": 0.085747
               }
             }
           ]
         },
         "raw": {
           "request_latencies_ms": [
-            5.104,
-            2.855,
-            1.674,
-            3.226,
-            2.377,
-            1.38,
-            1.105,
-            1.227,
-            1.875,
-            1.926,
-            1.903,
-            2.499,
-            3.487,
-            2.48,
-            1.771,
-            1.254,
-            4.031,
-            2.88,
-            2.706,
-            3.655,
-            1.437,
-            1.27,
-            2.683,
-            1.875,
-            2.301,
-            1.736,
-            3.275,
-            1.211,
-            1.298,
-            1.089,
-            1.071,
-            1.24,
-            2.125,
-            2.175,
-            2.363,
-            3.476,
-            1.351,
-            1.311,
-            1.385,
-            1.029,
-            1.256,
-            4.319,
-            1.645,
-            3.861,
-            1.444,
-            1.283,
-            1.121,
-            1.124,
-            1.253,
-            2.944,
-            2.59,
-            2.151,
-            4.237,
-            1.706,
-            1.537,
-            1.607,
-            4.83,
-            2.643,
-            2.562,
-            2.049,
-            4.713,
-            4.988,
-            3.004,
-            1.745,
-            2.388,
-            2.11,
-            3.583,
-            3.808,
-            2.231,
-            2.429,
-            2.394,
-            2.001,
-            1.731,
-            2.58,
-            2.75,
-            1.309,
-            1.599,
-            1.701,
-            1.559,
-            1.233,
-            1.084,
-            1.038,
-            1.104,
-            1.571,
+            30.137,
+            3.34,
+            4.723,
+            12.198,
+            3.028,
+            7.607,
+            2.537,
+            4.364,
+            6.417,
+            8.933,
+            4.805,
+            7.921,
+            8.368,
+            4.795,
+            3.882,
+            11.479,
+            4.239,
+            12.057,
+            3.155,
+            1.431,
+            3.059,
+            4.89,
+            2.412,
+            9.769,
             5.281,
-            5.479,
-            2.759,
-            5.404,
-            1.782,
-            5.078,
-            4.471,
-            3.253,
-            1.863,
-            2.02,
-            1.96,
-            3.592,
-            1.279,
-            1.105,
-            0.933,
-            0.861
+            3.959,
+            2.325,
+            2.128,
+            1.991,
+            1.768,
+            3.388,
+            2.033,
+            3.286,
+            2.482,
+            2.034,
+            4.252,
+            4.434,
+            3.27,
+            2.451,
+            1.642,
+            6.648,
+            5.016,
+            3.581,
+            1.902,
+            1.843,
+            1.83,
+            2.837,
+            2.183,
+            3.285,
+            2.949,
+            2.018,
+            1.804,
+            3.735,
+            3.765,
+            2.746,
+            1.234,
+            1.295,
+            1.223,
+            1.148,
+            1.161,
+            4.765,
+            6.327,
+            1.997,
+            1.848,
+            1.536,
+            4.07,
+            6.085,
+            1.796,
+            1.642,
+            2.017,
+            1.94,
+            3.497,
+            2.812,
+            1.827,
+            1.928,
+            1.978,
+            2.092,
+            1.937,
+            5.443,
+            3.33,
+            2.988,
+            1.546,
+            1.972,
+            1.721,
+            3.502,
+            2.805,
+            2.253,
+            5.129,
+            2.07,
+            2.037,
+            3.522,
+            3.382,
+            2.175,
+            1.912,
+            2.472,
+            3.241,
+            4.031,
+            5.316,
+            1.744,
+            2.308
           ]
         }
       }

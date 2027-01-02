@@ -93,6 +93,22 @@ REQUEST_SUM = 6112
 RESPONSE_SUM = 1024
 
 
+def load_avg() -> list[float]:
+    """Read 1/5/15-minute load averages (same helper as serve_bench.py)."""
+    try:
+        parts = Path("/proc/loadavg").read_text(encoding="utf-8").split()
+        return [float(parts[i]) for i in range(3)]
+    except (OSError, ValueError, IndexError):
+        return []
+
+
+def classify_window(load: list[float], cpu_count: int | None) -> str:
+    """Label the measurement window from load1 vs cpu_count (noise bookkeeping)."""
+    if not load or not cpu_count:
+        return "unknown"
+    return "high-load reference" if load[0] > cpu_count * 0.25 else "idle window"
+
+
 def build_response_body() -> bytes:
     """Deterministic /io JSON body; mirrors route_handler.mjs validation."""
     items = [
@@ -663,6 +679,7 @@ def main(argv: list[str]) -> int:
             "machine": platform.machine(),
             "cpu_count": os.cpu_count(),
             "python": platform.python_version(),
+            "load_avg_start": load_avg(),
         },
         "workload": {
             "module": "benches/workload/route_handler.mjs",
@@ -739,6 +756,7 @@ def main(argv: list[str]) -> int:
                             "--metrics",
                             str(entry),
                         ]
+                        load_before = load_avg()
                         entry_result = collect_runtime(
                             label=label,
                             command=command,
@@ -750,6 +768,8 @@ def main(argv: list[str]) -> int:
                             is_sinter=True,
                             workers=workers,
                         )
+                        entry_result["load_avg_before"] = load_before
+                        entry_result["load_avg_after"] = load_avg()
                         entry_result["profile"] = profile
                         entry_result["jit"] = jit_mode
                         entry_result["workers"] = workers
@@ -763,7 +783,8 @@ def main(argv: list[str]) -> int:
                     workdir, label, io_url, report_url, label, args.iterations
                 )
                 command = [node_bin, str(entry)]
-                result["runtimes"][label] = collect_runtime(
+                load_before = load_avg()
+                node_result = collect_runtime(
                     label=label,
                     command=command,
                     state=state,
@@ -773,6 +794,9 @@ def main(argv: list[str]) -> int:
                     timeout_sec=args.timeout,
                     is_sinter=False,
                 )
+                node_result["load_avg_before"] = load_before
+                node_result["load_avg_after"] = load_avg()
+                result["runtimes"][label] = node_result
             else:
                 result["runtimes"]["node"] = {
                     "status": "unavailable",
@@ -786,7 +810,8 @@ def main(argv: list[str]) -> int:
                     workdir, label, io_url, report_url, label, args.iterations
                 )
                 command = [bun_bin, "run", str(entry)]
-                result["runtimes"][label] = collect_runtime(
+                load_before = load_avg()
+                bun_result = collect_runtime(
                     label=label,
                     command=command,
                     state=state,
@@ -796,6 +821,9 @@ def main(argv: list[str]) -> int:
                     timeout_sec=args.timeout,
                     is_sinter=False,
                 )
+                bun_result["load_avg_before"] = load_before
+                bun_result["load_avg_after"] = load_avg()
+                result["runtimes"][label] = bun_result
             else:
                 result["runtimes"]["bun"] = {
                     "status": "unavailable",
@@ -805,6 +833,10 @@ def main(argv: list[str]) -> int:
         server.shutdown()
         server.server_close()
         server_thread.join(timeout=5)
+        result["host"]["load_avg_end"] = load_avg()
+        result["host"]["window_classification"] = classify_window(
+            result["host"].get("load_avg_start", []), os.cpu_count()
+        )
 
     out_path = Path(args.json_out)
     if not out_path.is_absolute():

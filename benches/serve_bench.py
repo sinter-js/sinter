@@ -142,6 +142,13 @@ def load_avg() -> list[float]:
         return []
 
 
+def classify_window(load: list[float], cpu_count: int | None) -> str:
+    """Label the measurement window from load1 vs cpu_count (noise bookkeeping)."""
+    if not load or not cpu_count:
+        return "unknown"
+    return "high-load reference" if load[0] > cpu_count * 0.25 else "idle window"
+
+
 def locate_sinter(profile: str) -> Path:
     env_key = "SINTER_RELEASE_BIN" if profile == "release" else "SINTER_DEBUG_BIN"
     override = os.environ.get(env_key)
@@ -589,6 +596,9 @@ def main(argv: list[str]) -> int:
             }
 
     result["host"]["load_avg_end"] = load_avg()
+    result["host"]["window_classification"] = classify_window(
+        result["host"]["load_avg_start"], os.cpu_count()
+    )
     out_path = Path(args.json_out)
     if not out_path.is_absolute():
         out_path = Path.cwd() / out_path
