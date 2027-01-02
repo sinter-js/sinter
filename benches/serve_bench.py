@@ -142,11 +142,25 @@ def load_avg() -> list[float]:
         return []
 
 
-def classify_window(load: list[float], cpu_count: int | None) -> str:
-    """Label the measurement window from load1 vs cpu_count (noise bookkeeping)."""
-    if not load or not cpu_count:
-        return "unknown"
-    return "high-load reference" if load[0] > cpu_count * 0.25 else "idle window"
+try:
+    from benches.load_window import (
+        classify_result_window,
+    )
+    from benches.load_window import (
+        classify_window as _shared_classify_window,
+    )
+except ImportError:  # direct `python3 benches/serve_bench.py` execution
+    from load_window import classify_result_window  # type: ignore[no-redef]
+    from load_window import (  # type: ignore[no-redef]
+        classify_window as _shared_classify_window,
+    )
+
+
+def classify_window(
+    load: list[float], cpu_count: int | None, *extra_loads: list[float]
+) -> str:
+    """Wrapper kept for API compatibility; logic lives in `load_window.py`."""
+    return _shared_classify_window(load, cpu_count, *extra_loads)
 
 
 def locate_sinter(profile: str) -> Path:
@@ -596,8 +610,8 @@ def main(argv: list[str]) -> int:
             }
 
     result["host"]["load_avg_end"] = load_avg()
-    result["host"]["window_classification"] = classify_window(
-        result["host"]["load_avg_start"], os.cpu_count()
+    result["host"]["window_classification"] = classify_result_window(
+        result, os.cpu_count()
     )
     out_path = Path(args.json_out)
     if not out_path.is_absolute():
