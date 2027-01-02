@@ -3,7 +3,8 @@
 //! Split out of the original single-file `serve.rs` so the graceful-shutdown
 //! policy has one owner. The behavior is unchanged from Week 9:
 //!
-//! * the accept loops poll a shared stop flag every [`ACCEPT_POLL_INTERVAL`];
+//! * the accept loops observe shutdown through a `watch` broadcast (no
+//!   idle-timer polling);
 //! * once the flag is set, each worker drains in-flight connections for at
 //!   most [`SHUTDOWN_GRACE`] (5 s), polling every [`DRAIN_POLL_INTERVAL`];
 //! * when the grace window expires with connections still active, `LocalSet`
@@ -22,8 +23,25 @@ pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// Poll interval used while draining in-flight connections.
 pub(crate) const DRAIN_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
-/// Poll interval used by accept loops to notice shutdown between accepts.
-pub(crate) const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// Default per-request dispatch deadline for `sinter serve` when
+/// `--timeout-ms` is not given. Without a deadline, a handler whose promise
+/// never settles would wedge its worker forever (handler dispatch blocks the
+/// owner thread synchronously, so the accept loop stalls with it), so a
+/// serving default is applied. Deployments override it with `--timeout-ms`;
+/// the internal `SINTER_SERVE_DISPATCH_DEADLINE_MS` knob exists for tests and
+/// benchmarks.
+pub(crate) const SERVE_DEFAULT_DISPATCH_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Extra wall-clock budget one HTTP/1.1 connection gets on top of the
+/// dispatch deadline before its connection task is aborted. It covers header
+/// read, body read, handler dispatch, and the response write; slow clients
+/// that never complete their request hold buffers for at most this long.
+pub(crate) const SERVE_CONNECTION_GRACE: Duration = Duration::from_secs(30);
+
+/// Maximum simultaneously open connections one worker accepts. Further
+/// connections are shed immediately (the client sees a reset) instead of
+/// growing task/buffer memory without bound.
+pub(crate) const MAX_CONNECTIONS_PER_WORKER: usize = 128;
 
 /// Tracks the grace window for one worker's drain loop.
 ///

@@ -125,8 +125,15 @@ struct ServeProcess {
 
 impl ServeProcess {
     fn spawn(entry: &Path, args: &[&str]) -> Self {
+        Self::spawn_with_env(entry, args, &[])
+    }
+
+    fn spawn_with_env(entry: &Path, args: &[&str], envs: &[(&str, &str)]) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sinter"));
         command.arg("serve").args(args).arg(entry);
+        for (key, value) in envs {
+            command.env(key, value);
+        }
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1032,6 +1039,136 @@ fn serve_serializes_concurrent_requests_on_one_worker() {
     }
     bodies.sort();
     assert_eq!(bodies, vec!["a:slow", "b:slow"]);
+
+    serve.terminate();
+    let exit = serve.finish(Duration::from_secs(10));
+    assert!(exit.status.success(), "stderr={}", exit.stderr);
+    let metrics = metrics_json(&exit);
+    assert_worker_invariants(&metrics, 1);
+    assert_eq!(metrics["requests"], serde_json::json!(2));
+}
+
+#[test]
+fn serve_sheds_connections_over_the_per_worker_limit_and_recovers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let entry = write_entry(
+        dir.path(),
+        r#"
+        export default function handler(_request: Request): Response {
+          return new Response('ok');
+        }
+        "#,
+    );
+
+    let mut serve = ServeProcess::spawn(
+        &entry,
+        &["--listen", "127.0.0.1:0", "--workers", "1", "--metrics"],
+    );
+    let addr = serve.wait_listening();
+
+    // Open the per-worker limit (128; mirrors MAX_CONNECTIONS_PER_WORKER in
+    // src/serve/shutdown.rs) of connections with incomplete request headers:
+    // every slot is occupied but no request ever reaches the harness.
+    let mut slots: Vec<TcpStream> = Vec::new();
+    for _ in 0..128 {
+        let mut slot = TcpStream::connect(addr).expect("connect slot");
+        slot.set_write_timeout(Some(Duration::from_secs(5)))
+            .expect("write timeout");
+        slot.write_all(b"GET / HTTP/1.1\r\nHost: slots\r\n")
+            .expect("write partial headers");
+        slots.push(slot);
+    }
+    // Give the worker a moment to adopt all connection tasks.
+    thread::sleep(Duration::from_millis(300));
+
+    // The next connection must be shed: closed unread (reset or EOF), never
+    // answered with HTTP.
+    let mut extra = TcpStream::connect(addr).expect("connect extra");
+    extra
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    extra
+        .write_all(b"GET / HTTP/1.1\r\nHost: extra\r\nConnection: close\r\n\r\n")
+        .expect("write full request");
+    let mut shed = Vec::new();
+    let outcome = extra.read_to_end(&mut shed);
+    assert!(
+        matches!(outcome, Ok(0) | Err(_)),
+        "over-limit connection must be shed, got {:?} with {} bytes",
+        outcome,
+        shed.len()
+    );
+    assert!(
+        shed.is_empty() || !shed.starts_with(b"HTTP/1.1"),
+        "shed connection must not receive an HTTP response: {:?}",
+        String::from_utf8_lossy(&shed)
+    );
+    drop(extra);
+
+    // Freeing the slots restores full service: the worker recovers without a
+    // restart and the shed never poisoned anything.
+    for slot in slots {
+        let _ = slot.shutdown(std::net::Shutdown::Both);
+    }
+    thread::sleep(Duration::from_millis(300));
+    let response = request(addr, "GET", "/recovered", &[], b"");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.text(), "ok");
+
+    serve.terminate();
+    let exit = serve.finish(Duration::from_secs(20));
+    assert!(exit.status.success(), "stderr={}", exit.stderr);
+    assert!(
+        exit.stderr.contains("connection limit"),
+        "shedding must be logged (throttled): {}",
+        exit.stderr
+    );
+    // Only the recovered request reached the harness.
+    let metrics = metrics_json(&exit);
+    assert_worker_invariants(&metrics, 1);
+    assert_eq!(metrics["requests"], serde_json::json!(1));
+}
+
+#[test]
+fn serve_applies_a_default_dispatch_deadline_without_timeout_flag() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let entry = write_entry(
+        dir.path(),
+        r#"
+        export default async function handler(request: Request): Promise<Response> {
+          const path = new URL(request.url).pathname;
+          if (path === '/hang') {
+            await new Promise(() => {});
+          }
+          return new Response('alive');
+        }
+        "#,
+    );
+
+    let mut serve = ServeProcess::spawn_with_env(
+        &entry,
+        &["--listen", "127.0.0.1:0", "--workers", "1", "--metrics"],
+        &[("SINTER_SERVE_DISPATCH_DEADLINE_MS", "300")],
+    );
+    let addr = serve.wait_listening();
+
+    // Without `--timeout-ms` the serving default (overridden to 300 ms here
+    // via the internal knob) must turn a never-settling handler into a 504
+    // instead of wedging the worker forever.
+    let started = Instant::now();
+    let response = request(addr, "GET", "/hang", &[], b"");
+    assert_eq!(response.status, 504);
+    assert_eq!(response.text(), "request timed out");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(250) && elapsed < Duration::from_secs(5),
+        "default deadline must fire near 300 ms, took {elapsed:?}"
+    );
+
+    // The worker stays usable after the default-deadline timeout.
+    let response = request(addr, "GET", "/ok", &[], b"");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.text(), "alive");
 
     serve.terminate();
     let exit = serve.finish(Duration::from_secs(10));

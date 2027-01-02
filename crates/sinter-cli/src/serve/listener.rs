@@ -1,8 +1,14 @@
-//! Listen socket binding and the shutdown signal wait for `sinter serve`.
+//! Listen socket binding and shutdown signal handling for `sinter serve`.
 //!
-//! Split out of the original single-file `serve.rs`; behavior is unchanged.
+//! Split out of the original single-file `serve.rs`; behavior is unchanged
+//! except that signal handlers are now installed *before* workers spawn, so
+//! even the startup phase (graph compilation, module evaluation) runs with
+//! `SIGINT`/`SIGTERM` handlers in place and the first signal is latched for
+//! collection after the workers become ready.
 
 use std::net::SocketAddr;
+use std::sync::mpsc;
+use std::thread;
 
 use socket2::{Domain, Protocol, Socket, Type};
 
@@ -50,30 +56,67 @@ pub(crate) fn bind_worker_sockets(
     Ok((sockets, address))
 }
 
-/// Waits for `SIGINT` or `SIGTERM` (Unix) / Ctrl-C (other platforms).
+/// Installed before any worker spawns so the startup phase runs with
+/// `SIGINT`/`SIGTERM` handlers in place; the first signal is latched and
+/// collected by [`ShutdownSignal::wait`] after the workers become ready.
 ///
-/// Repeat signals are absorbed by the installed handlers: once the first
-/// signal fires, later `SIGINT`/`SIGTERM` deliveries are inert and cannot
-/// interrupt the graceful drain on the worker threads.
-pub(crate) fn wait_for_shutdown_signal() -> std::io::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{SignalKind, signal};
-            let mut interrupt = signal(SignalKind::interrupt())?;
-            let mut terminate = signal(SignalKind::terminate())?;
-            tokio::select! {
-                _ = interrupt.recv() => {}
-                _ = terminate.recv() => {}
-            }
-            Ok(())
+/// The waiter thread is detached on drop: if the process exits through an
+/// error path that never calls [`Self::wait`], the thread simply dies with
+/// the process.
+pub(crate) struct ShutdownSignal {
+    waiter: thread::JoinHandle<std::io::Result<()>>,
+    fired: mpsc::Receiver<()>,
+}
+
+impl ShutdownSignal {
+    /// Registers `SIGINT`/`SIGTERM` handlers (Unix) / Ctrl-C (other
+    /// platforms) on a dedicated waiter thread. Registration happens in this
+    /// call — before workers spawn — so no signal can reach the default
+    /// disposition and kill the process abruptly mid-startup.
+    pub(crate) fn install() -> std::io::Result<Self> {
+        let (fired_tx, fired) = mpsc::channel();
+        let waiter = thread::Builder::new()
+            .name("sinter-serve-signal".to_owned())
+            .spawn(move || -> std::io::Result<()> {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                runtime.block_on(async {
+                    #[cfg(unix)]
+                    {
+                        use tokio::signal::unix::{SignalKind, signal};
+                        let mut interrupt = signal(SignalKind::interrupt())?;
+                        let mut terminate = signal(SignalKind::terminate())?;
+                        tokio::select! {
+                            _ = interrupt.recv() => {}
+                            _ = terminate.recv() => {}
+                        }
+                        Ok::<(), std::io::Error>(())
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        tokio::signal::ctrl_c().await?;
+                        Ok::<(), std::io::Error>(())
+                    }
+                })?;
+                let _ = fired_tx.send(());
+                Ok(())
+            })
+            .map_err(std::io::Error::other)?;
+        Ok(Self { waiter, fired })
+    }
+
+    /// Blocks until the first shutdown signal (or returns immediately when a
+    /// signal already fired during startup). Repeat signals are absorbed by
+    /// the installed handlers and cannot interrupt the graceful drain.
+    pub(crate) fn wait(self) -> std::io::Result<()> {
+        if self.fired.recv().is_ok() {
+            return Ok(());
         }
-        #[cfg(not(unix))]
-        {
-            tokio::signal::ctrl_c().await
+        // The waiter thread failed before firing: surface its error/panic.
+        match self.waiter.join() {
+            Ok(result) => result,
+            Err(_) => Err(std::io::Error::other("shutdown signal waiter panicked")),
         }
-    })
+    }
 }

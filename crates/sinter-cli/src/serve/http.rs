@@ -23,7 +23,7 @@ use hyper::header::{CONTENT_TYPE, HOST, HeaderName, HeaderValue};
 use hyper::{Request, Response, StatusCode};
 use serde_json::{Value as JsonValue, json};
 
-use crate::serve::harness::js_string_literal;
+use crate::serve::harness::start_handler_script;
 use crate::serve::worker::{HandlerOutcome, ServeRuntime};
 
 /// Maximum accepted request body size (1 MiB).
@@ -103,8 +103,7 @@ pub(super) async fn handle_request(
         "body": body_text,
     });
     let spec_text = spec.to_string();
-    let literal = js_string_literal(&spec_text);
-    let script = format!("globalThis.__sinterServeHarness.start({literal})");
+    let script = start_handler_script(&spec_text);
 
     let worker = runtime.borrow().worker;
     let outcome = runtime.borrow_mut().dispatch_script(&script);
@@ -128,8 +127,12 @@ fn response_from_reply(worker: usize, reply_text: &str) -> Response<Full<Bytes>>
             return plain_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error");
         }
     };
-    if reply.get("ok").and_then(JsonValue::as_bool) != Some(true) {
-        let error = reply.get("error");
+    let JsonValue::Object(mut fields) = reply else {
+        eprintln!("sinter serve worker {worker}: handler reply is not a JSON object");
+        return plain_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error");
+    };
+    if fields.get("ok").and_then(JsonValue::as_bool) != Some(true) {
+        let error = fields.get("error");
         let name = error
             .and_then(|error| error.get("name"))
             .and_then(JsonValue::as_str)
@@ -149,7 +152,7 @@ fn response_from_reply(worker: usize, reply_text: &str) -> Response<Full<Bytes>>
         return plain_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error");
     }
 
-    let Some(status) = reply
+    let Some(status) = fields
         .get("status")
         .and_then(JsonValue::as_u64)
         .and_then(|status| u16::try_from(status).ok())
@@ -159,13 +162,18 @@ fn response_from_reply(worker: usize, reply_text: &str) -> Response<Full<Bytes>>
         eprintln!("sinter serve worker {worker}: handler returned an invalid status");
         return plain_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error");
     };
-    let Some(body) = reply.get("body").and_then(JsonValue::as_str) else {
-        eprintln!("sinter serve worker {worker}: handler reply is missing a string body");
-        return plain_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error");
+    // Move the body string out of the reply map instead of copying it; the
+    // owned string becomes the response `Bytes` directly.
+    let body = match fields.remove("body") {
+        Some(JsonValue::String(body)) => body,
+        _ => {
+            eprintln!("sinter serve worker {worker}: handler reply is missing a string body");
+            return plain_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error");
+        }
     };
     let body_allowed = !matches!(status.as_u16(), 204 | 304);
     let mut response = Response::builder().status(status);
-    if let Some(headers) = reply.get("headers").and_then(JsonValue::as_object) {
+    if let Some(headers) = fields.get("headers").and_then(JsonValue::as_object) {
         for (name, value) in headers {
             if is_hop_by_hop(name) {
                 continue;
@@ -188,7 +196,7 @@ fn response_from_reply(worker: usize, reply_text: &str) -> Response<Full<Bytes>>
         }
     }
     let body = if body_allowed {
-        Bytes::from(body.to_owned())
+        Bytes::from(body)
     } else {
         Bytes::new()
     };

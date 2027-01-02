@@ -38,12 +38,21 @@
 //!   single-threaded and handler execution blocks the owner thread while it
 //!   polls/wires completions); scale with `--workers` rather than concurrent
 //!   requests within one worker.
+//! * Resources are bounded per worker: at most 128 simultaneously open
+//!   connections (further ones are shed immediately), every request gets the
+//!   dispatch deadline (`--timeout-ms`, default 30 s via
+//!   `SERVE_DEFAULT_DISPATCH_DEADLINE`), and every connection task is
+//!   aborted once its `dispatch deadline + 30 s` budget expires — a slow or
+//!   never-completing client cannot hold buffers indefinitely.
 //! * Responses use `Connection: close` (HTTP/1.1 keep-alive is disabled), so
 //!   every request is a fresh TCP connection: this makes `SO_REUSEPORT`
 //!   distribution observable per request and makes graceful drain bounded.
-//! * On `SIGINT`/`SIGTERM` the accept loops stop, in-flight connections get a
-//!   bounded grace period to finish, then tasks, the tokio runtime and finally
-//!   the `RuntimeCore` are dropped on the owner thread.
+//! * `SIGINT`/`SIGTERM` handlers are installed before any worker spawns
+//!   (even the startup phase runs with handlers in place); the first signal
+//!   stops the accept loops via a `watch` broadcast (no idle polling),
+//!   in-flight connections get a bounded grace period to finish, then tasks,
+//!   the tokio runtime and finally the `RuntimeCore` are dropped on the owner
+//!   thread.
 //! * Request bodies are limited to 1 MiB and must be valid UTF-8; responses
 //!   are UTF-8 text. Binary bodies, keep-alive, TLS and WebSocket are outside
 //!   this slice.
@@ -67,19 +76,41 @@ pub(crate) mod worker;
 pub use report::{ServeReport, ServeWorkerReport, serve_report_json};
 
 use std::io::Write;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use sinter_core::{RuntimeMetrics, RuntimeOptions};
+use tokio::sync::watch;
 
 use crate::args::{MAX_WORKERS, ServeArgs};
 use crate::run::{CliError, load_host_graph, panic_message, process_rss_peak_kb};
 use crate::serve::harness::wrap_graph_for_serve;
-use crate::serve::listener::{bind_worker_sockets, wait_for_shutdown_signal};
+use crate::serve::listener::{ShutdownSignal, bind_worker_sockets};
+use crate::serve::shutdown::SERVE_DEFAULT_DISPATCH_DEADLINE;
 use crate::serve::worker::{WorkerEvent, WorkerSetup, serve_worker_main};
+
+/// Resolves the effective per-request dispatch deadline: an explicit
+/// `--timeout-ms` wins; otherwise the serving default applies, overridable by
+/// the internal `SINTER_SERVE_DISPATCH_DEADLINE_MS` knob (tests/benchmarks).
+fn serve_dispatch_deadline(explicit: Option<Duration>) -> Duration {
+    if let Some(timeout) = explicit {
+        return timeout;
+    }
+    dispatch_deadline_from_millis(
+        std::env::var("SINTER_SERVE_DISPATCH_DEADLINE_MS")
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// Pure resolution step of [`serve_dispatch_deadline`]: a positive
+/// millisecond value wins, anything else falls back to the default.
+fn dispatch_deadline_from_millis(raw: Option<&str>) -> Duration {
+    raw.and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|millis| *millis > 0)
+        .map_or(SERVE_DEFAULT_DISPATCH_DEADLINE, Duration::from_millis)
+}
 
 /// Runs `sinter serve`: compiles the entry graph once, starts `workers`
 /// per-core HTTP/1.1 workers sharing the listen address with `SO_REUSEPORT`,
@@ -116,6 +147,18 @@ pub fn serve(args: &ServeArgs) -> Result<ServeReport, CliError> {
         .prepare()
         .map_err(|error| CliError::Config(format!("failed to configure JIT mode: {error}")))?;
 
+    // Install shutdown handlers before any long-running work (graph
+    // compilation, worker startup) so even the startup phase runs with
+    // SIGINT/SIGTERM handlers in place; the first signal is latched and
+    // collected after the workers become ready.
+    let shutdown = ShutdownSignal::install().map_err(|source| CliError::Io {
+        context: "install shutdown signal handlers",
+        source,
+    })?;
+    // A handler whose promise never settles must not wedge its worker
+    // forever: without `--timeout-ms` the serving default deadline applies.
+    let dispatch_timeout = Some(serve_dispatch_deadline(args.timeout));
+
     let root = std::env::current_dir().map_err(|source| CliError::Io {
         context: "read the current working directory",
         source,
@@ -124,7 +167,7 @@ pub fn serve(args: &ServeArgs) -> Result<ServeReport, CliError> {
     let serve_graph = wrap_graph_for_serve(&host_graph);
 
     let (sockets, listen) = bind_worker_sockets(args.listen, args.workers)?;
-    let stop = Arc::new(AtomicBool::new(false));
+    let (stop_tx, stop_rx) = watch::channel(false);
     let (events_tx, events_rx) = mpsc::channel();
 
     thread::scope(|scope| -> Result<ServeReport, CliError> {
@@ -136,9 +179,10 @@ pub fn serve(args: &ServeArgs) -> Result<ServeReport, CliError> {
                 graph: &serve_graph,
                 options: runtime_options.clone(),
                 timeout: args.timeout,
+                dispatch_timeout,
                 socket,
                 listen,
-                stop: Arc::clone(&stop),
+                stop: stop_rx.clone(),
                 events: events_tx.clone(),
             };
             match thread::Builder::new()
@@ -151,7 +195,7 @@ pub fn serve(args: &ServeArgs) -> Result<ServeReport, CliError> {
                         context: "spawn a serve worker thread",
                         source,
                     });
-                    stop.store(true, Ordering::SeqCst);
+                    let _ = stop_tx.send(true);
                     break;
                 }
             }
@@ -175,14 +219,14 @@ pub fn serve(args: &ServeArgs) -> Result<ServeReport, CliError> {
             }
         }
         if !startup_failures.is_empty() {
-            stop.store(true, Ordering::SeqCst);
+            let _ = stop_tx.send(true);
             for handle in handles {
                 let _ = handle.join();
             }
             return Err(CliError::WorkerFailures(startup_failures));
         }
         if ready != args.workers {
-            stop.store(true, Ordering::SeqCst);
+            let _ = stop_tx.send(true);
             for handle in handles {
                 let _ = handle.join();
             }
@@ -198,8 +242,9 @@ pub fn serve(args: &ServeArgs) -> Result<ServeReport, CliError> {
         );
         let _ = std::io::stderr().flush();
 
-        let signal_outcome = wait_for_shutdown_signal();
-        stop.store(true, Ordering::SeqCst);
+        // Returns immediately when a signal already fired during startup.
+        let signal_outcome = shutdown.wait();
+        let _ = stop_tx.send(true);
 
         let mut per_worker = Vec::with_capacity(args.workers);
         let mut failures = Vec::new();
@@ -245,4 +290,53 @@ pub fn serve(args: &ServeArgs) -> Result<ServeReport, CliError> {
         }
         Ok(report)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use crate::serve::dispatch_deadline_from_millis;
+    use crate::serve::shutdown::SERVE_DEFAULT_DISPATCH_DEADLINE;
+
+    #[test]
+    fn dispatch_deadline_resolves_the_serving_default() {
+        assert_eq!(
+            dispatch_deadline_from_millis(None),
+            SERVE_DEFAULT_DISPATCH_DEADLINE
+        );
+        assert_eq!(SERVE_DEFAULT_DISPATCH_DEADLINE, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn dispatch_deadline_uses_a_positive_millisecond_override() {
+        assert_eq!(
+            dispatch_deadline_from_millis(Some("300")),
+            Duration::from_millis(300)
+        );
+        assert_eq!(
+            dispatch_deadline_from_millis(Some(" 1500 ")),
+            Duration::from_millis(1500)
+        );
+    }
+
+    #[test]
+    fn dispatch_deadline_falls_back_on_invalid_or_nonpositive_overrides() {
+        assert_eq!(
+            dispatch_deadline_from_millis(Some("")),
+            SERVE_DEFAULT_DISPATCH_DEADLINE
+        );
+        assert_eq!(
+            dispatch_deadline_from_millis(Some("abc")),
+            SERVE_DEFAULT_DISPATCH_DEADLINE
+        );
+        assert_eq!(
+            dispatch_deadline_from_millis(Some("0")),
+            SERVE_DEFAULT_DISPATCH_DEADLINE
+        );
+        assert_eq!(
+            dispatch_deadline_from_millis(Some("-5")),
+            SERVE_DEFAULT_DISPATCH_DEADLINE
+        );
+    }
 }

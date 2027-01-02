@@ -177,17 +177,37 @@ pub(crate) fn wrap_graph_for_serve(graph: &HostModuleGraph) -> HostModuleGraph {
 /// Encodes `value` as a JS string literal (JSON string syntax, with the two
 /// ECMAScript line-separator code points escaped even though ES2019 allows
 /// them literally).
+///
+/// The line-separator pass only re-allocates when those code points are
+/// actually present; the common case is exactly one allocation for the
+/// serialized string.
 pub(crate) fn js_string_literal(value: &str) -> String {
-    serde_json::to_string(value)
-        .unwrap_or_else(|_| "\"\"".to_owned())
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
+    let mut literal = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned());
+    if literal.contains('\u{2028}') || literal.contains('\u{2029}') {
+        literal = literal
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+    }
+    literal
+}
+
+/// Builds the full `start(...)` dispatch script for a JSON request spec with
+/// exactly two allocations (the serialized literal and the script buffer).
+pub(crate) fn start_handler_script(spec_text: &str) -> String {
+    let literal = js_string_literal(spec_text);
+    let mut script =
+        String::with_capacity("globalThis.__sinterServeHarness.start(".len() + literal.len() + 1);
+    script.push_str("globalThis.__sinterServeHarness.start(");
+    script.push_str(&literal);
+    script.push(')');
+    script
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        SERVE_WRAPPER_FILENAME, SERVE_WRAPPER_JS, js_string_literal, wrap_graph_for_serve,
+        SERVE_WRAPPER_FILENAME, SERVE_WRAPPER_JS, js_string_literal, start_handler_script,
+        wrap_graph_for_serve,
     };
     use sinter_core::{HostModule, HostModuleGraph};
 
@@ -226,5 +246,29 @@ mod tests {
         // Round-trips through a JSON parser (same string syntax as JS).
         let parsed: String = serde_json::from_str(&literal).expect("valid JSON string");
         assert_eq!(parsed, raw);
+    }
+
+    #[test]
+    fn start_handler_script_round_trips_the_spec_through_one_literal() {
+        let spec =
+            r#"{"method":"GET","url":"http://127.0.0.1:8080/ping","headers":{},"body":null}"#;
+        let script = start_handler_script(spec);
+        let prefix = "globalThis.__sinterServeHarness.start(";
+        assert!(script.starts_with(prefix), "{script}");
+        assert!(script.ends_with(')'), "{script}");
+        let literal = &script[prefix.len()..script.len() - 1];
+        let parsed: String = serde_json::from_str(literal).expect("valid JSON literal");
+        assert_eq!(parsed, spec);
+    }
+
+    #[test]
+    fn start_handler_script_survives_hostile_characters() {
+        let hostile = "say \"hi\"\n\ttab \u{2028} \u{2029} \\ end</script>";
+        let script = start_handler_script(hostile);
+        assert!(script.contains("\\u2028"));
+        assert!(script.contains("\\u2029"));
+        let literal = &script["globalThis.__sinterServeHarness.start(".len()..script.len() - 1];
+        let parsed: String = serde_json::from_str(literal).expect("valid JSON literal");
+        assert_eq!(parsed, hostile);
     }
 }

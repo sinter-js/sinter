@@ -7,14 +7,19 @@
 //! * every handler dispatch asserts it runs on the worker owner thread;
 //! * the fixed teardown order is `drop(local)` → `drop(tokio_rt)` →
 //!   `Rc::try_unwrap` → `drop(core)`, all on the owner thread;
-//! * `ActiveGuard` bounds graceful drain by counting in-flight connections.
+//! * `ActiveGuard` bounds graceful drain by counting in-flight connections;
+//! * shutdown is observed through a `watch` broadcast (the accept loop sleeps
+//!   in `accept()` with zero idle-timer wakeups);
+//! * per-connection resources are bounded: at most
+//!   [`MAX_CONNECTIONS_PER_WORKER`] open connections per worker (further ones
+//!   are shed immediately), and each connection task is aborted once its
+//!   `dispatch deadline + SERVE_CONNECTION_GRACE` budget expires, so a slow
+//!   client cannot hold buffers indefinitely.
 
 use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
@@ -28,13 +33,17 @@ use sinter_core::{BuiltinModules, HostModuleGraph, RuntimeCore, RuntimeOptions};
 use sinter_node_lite::NodeLiteExtension;
 use sinter_web::WebExtension;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tokio::task::LocalSet;
 
 use crate::run::NODE_LITE_BUILTIN_RESOLVER;
 use crate::serve::harness::SERVE_HARNESS_JS;
 use crate::serve::http::handle_request;
 use crate::serve::report::ServeWorkerReport;
-use crate::serve::shutdown::{ACCEPT_POLL_INTERVAL, DRAIN_POLL_INTERVAL, DrainState};
+use crate::serve::shutdown::{
+    DRAIN_POLL_INTERVAL, DrainState, MAX_CONNECTIONS_PER_WORKER, SERVE_CONNECTION_GRACE,
+    SERVE_DEFAULT_DISPATCH_DEADLINE,
+};
 
 pub(crate) enum WorkerEvent {
     Ready,
@@ -45,10 +54,16 @@ pub(crate) struct WorkerSetup<'a> {
     pub(super) index: usize,
     pub(super) graph: &'a HostModuleGraph,
     pub(super) options: RuntimeOptions,
+    /// Startup/module-evaluation timeout (explicit `--timeout-ms` or `None`).
     pub(super) timeout: Option<Duration>,
+    /// Per-request dispatch deadline; always resolved (the serving default
+    /// applies without `--timeout-ms`), see `serve_dispatch_deadline` in
+    /// `crate::serve`.
+    pub(super) dispatch_timeout: Option<Duration>,
     pub(super) socket: std::net::TcpListener,
     pub(super) listen: SocketAddr,
-    pub(super) stop: Arc<AtomicBool>,
+    /// Shutdown broadcast; `true` stops the accept loop promptly.
+    pub(super) stop: watch::Receiver<bool>,
     pub(super) events: Sender<WorkerEvent>,
 }
 
@@ -158,6 +173,7 @@ pub(crate) fn serve_worker_main(setup: WorkerSetup<'_>) -> Result<ServeWorkerRep
         graph,
         options,
         timeout,
+        dispatch_timeout,
         socket,
         listen,
         stop,
@@ -237,36 +253,71 @@ pub(crate) fn serve_worker_main(setup: WorkerSetup<'_>) -> Result<ServeWorkerRep
         core,
         owner,
         worker: index,
-        timeout,
+        timeout: dispatch_timeout,
         requests: 0,
         handler_thread_violations: 0,
     }));
     let _ = events.send(WorkerEvent::Ready);
 
+    // One connection's wall-clock budget: dispatch deadline plus a fixed
+    // grace for header/body read and the response write. `checked_add` keeps
+    // a huge `--timeout-ms` from overflowing into a panic.
+    let connection_budget = dispatch_timeout
+        .unwrap_or(SERVE_DEFAULT_DISPATCH_DEADLINE)
+        .checked_add(SERVE_CONNECTION_GRACE)
+        .unwrap_or(Duration::MAX);
     let active = Rc::new(Cell::new(0usize));
     let mut drain = DrainState::new();
+    let last_shed_log = Cell::new(None::<Instant>);
     let local = LocalSet::new();
     let shared_for_block = Rc::clone(&shared);
     let active_for_block = Rc::clone(&active);
-    let stop_for_block = Arc::clone(&stop);
+    let mut stop_for_block = stop;
     local.block_on(&tokio_rt, async move {
         loop {
-            if stop_for_block.load(Ordering::SeqCst) {
+            if *stop_for_block.borrow_and_update() {
                 break;
             }
-            match tokio::time::timeout(ACCEPT_POLL_INTERVAL, listener.accept()).await {
-                Err(_elapsed) => continue,
-                Ok(Err(error)) => {
-                    if stop_for_block.load(Ordering::SeqCst) {
+            let accepted = tokio::select! {
+                biased;
+                changed = stop_for_block.changed() => {
+                    if changed.is_err() {
+                        // The sender is gone: the process is shutting down.
+                        break;
+                    }
+                    continue;
+                }
+                accepted = listener.accept() => accepted,
+            };
+            match accepted {
+                Err(error) => {
+                    if *stop_for_block.borrow() {
                         break;
                     }
                     eprintln!("sinter serve worker {index}: accept error: {error}");
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                Ok(Ok((stream, _peer))) => {
-                    if stop_for_block.load(Ordering::SeqCst) {
+                Ok((stream, _peer)) => {
+                    if *stop_for_block.borrow() {
                         drop(stream);
                         break;
+                    }
+                    if active_for_block.get() >= MAX_CONNECTIONS_PER_WORKER {
+                        // Saturated: shed the connection instead of growing
+                        // task/buffer memory without bound. The stream is
+                        // closed unread (the client sees a reset) and the
+                        // shed is logged at most once per second.
+                        drop(stream);
+                        let now = Instant::now();
+                        if last_shed_log.get().is_none_or(|last| {
+                            now.duration_since(last) >= Duration::from_secs(1)
+                        }) {
+                            eprintln!(
+                                "sinter serve worker {index}: at the {MAX_CONNECTIONS_PER_WORKER}-connection limit; shedding connection"
+                            );
+                            last_shed_log.set(Some(now));
+                        }
+                        continue;
                     }
                     active_for_block.set(active_for_block.get() + 1);
                     let guard = ActiveGuard {
@@ -282,15 +333,31 @@ pub(crate) fn serve_worker_main(setup: WorkerSetup<'_>) -> Result<ServeWorkerRep
                             }
                         });
                         let io = TokioIo::new(stream);
-                        if let Err(error) = http1::Builder::new()
-                            .keep_alive(false)
-                            .serve_connection(io, service)
-                            .await
-                            && !(error.is_incomplete_message()
-                                || error.is_closed()
-                                || error.is_canceled())
+                        // Bound the whole connection (header read, body read,
+                        // dispatch, response write) so a slow client cannot
+                        // hold its task and buffers forever.
+                        match tokio::time::timeout(
+                            connection_budget,
+                            http1::Builder::new()
+                                .keep_alive(false)
+                                .serve_connection(io, service),
+                        )
+                        .await
                         {
-                            eprintln!("sinter serve worker {index}: connection error: {error}");
+                            // Budget expired: the task is aborted and the
+                            // ActiveGuard frees its slot; nothing to report.
+                            Err(_elapsed) => {}
+                            Ok(Err(error)) => {
+                                if !(error.is_incomplete_message()
+                                    || error.is_closed()
+                                    || error.is_canceled())
+                                {
+                                    eprintln!(
+                                        "sinter serve worker {index}: connection error: {error}"
+                                    );
+                                }
+                            }
+                            Ok(Ok(())) => {}
                         }
                     });
                 }
