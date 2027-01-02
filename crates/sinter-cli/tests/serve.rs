@@ -741,6 +741,306 @@ fn serve_rejects_missing_handler_and_invalid_usage() {
     }
 }
 
+#[test]
+fn serve_absorbs_repeated_shutdown_signals_while_draining() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // The in-flight request takes ~300 ms upstream; the second SIGTERM lands
+    // inside the drain window and must be inert (handlers are installed).
+    let upstream = SlowServer::start(Duration::from_millis(300), "slow");
+    let entry = write_entry(
+        dir.path(),
+        &format!(
+            r#"
+            export default async function handler(_request: Request): Promise<Response> {{
+              const response = await fetch('http://{}/');
+              return new Response('got:' + (await response.text()));
+            }}
+            "#,
+            upstream.addr
+        ),
+    );
+
+    let allow = format!("--allow-net=127.0.0.1:{}", upstream.addr.port());
+    let mut serve = ServeProcess::spawn(
+        &entry,
+        &[
+            "--listen",
+            "127.0.0.1:0",
+            "--workers",
+            "1",
+            "--metrics",
+            &allow,
+        ],
+    );
+    let addr = serve.wait_listening();
+
+    let client = thread::spawn(move || request(addr, "GET", "/", &[], b""));
+    upstream
+        .wait_accepted(Duration::from_secs(5))
+        .expect("request should start the upstream fetch");
+    serve.terminate();
+    // Repeat delivery inside the drain window: must not force-kill the
+    // process or corrupt the in-flight response.
+    thread::sleep(Duration::from_millis(50));
+    serve.terminate();
+
+    let response = client.join().expect("client thread");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.text(), "got:slow");
+
+    let exit = serve.finish(Duration::from_secs(10));
+    assert!(
+        exit.status.success(),
+        "repeated signals must keep graceful shutdown clean: stderr={}",
+        exit.stderr
+    );
+    let metrics = metrics_json(&exit);
+    assert_worker_invariants(&metrics, 1);
+    assert_eq!(metrics["requests"], serde_json::json!(1));
+}
+
+#[test]
+fn serve_grace_expiry_aborts_lingering_connections_and_exits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let entry = write_entry(
+        dir.path(),
+        r#"
+        export default function handler(_request: Request): Response {
+          return new Response('ok');
+        }
+        "#,
+    );
+
+    let mut serve = ServeProcess::spawn(
+        &entry,
+        &["--listen", "127.0.0.1:0", "--workers", "1", "--metrics"],
+    );
+    let addr = serve.wait_listening();
+
+    // Open a connection and leave its request headers incomplete: hyper keeps
+    // the connection task alive waiting for the rest of the message, so the
+    // drain loop must count it as active and eventually hit the 5 s grace
+    // window instead of hanging forever.
+    let mut lingering = TcpStream::connect(addr).expect("connect lingering");
+    lingering
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .expect("write timeout");
+    lingering
+        .write_all(b"GET / HTTP/1.1\r\nHost: lingering\r\n")
+        .expect("write partial request");
+    let _ = lingering.flush();
+    // Give hyper a moment to adopt the connection task before signaling.
+    thread::sleep(Duration::from_millis(200));
+
+    let started = Instant::now();
+    serve.terminate();
+    let exit = serve.finish(Duration::from_secs(15));
+    let elapsed = started.elapsed();
+    assert!(
+        exit.status.success(),
+        "grace expiry must still exit 0: stderr={}",
+        exit.stderr
+    );
+    assert!(
+        elapsed >= Duration::from_millis(4000),
+        "shutdown must wait inside the grace window for the lingering connection, took {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(12),
+        "grace expiry must bound the shutdown instead of hanging, took {elapsed:?}"
+    );
+    // The lingering socket is closed by the aborted connection task.
+    let _ = lingering.shutdown(std::net::Shutdown::Both);
+    let metrics = metrics_json(&exit);
+    assert_worker_invariants(&metrics, 1);
+    assert_eq!(metrics["requests"], serde_json::json!(0));
+}
+
+#[test]
+fn serve_keeps_serving_after_malformed_and_incomplete_requests() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let entry = write_entry(
+        dir.path(),
+        r#"
+        export default function handler(request: Request): Response {
+          return new Response('ok:' + new URL(request.url).pathname);
+        }
+        "#,
+    );
+
+    let mut serve = ServeProcess::spawn(
+        &entry,
+        &["--listen", "127.0.0.1:0", "--workers", "1", "--metrics"],
+    );
+    let addr = serve.wait_listening();
+
+    // Garbage that is not a request line at all.
+    let response = send_raw(addr, b"not-a-request-line\r\n\r\n");
+    assert_ne!(response.status, 200, "garbage must not look like a reply");
+
+    // An unusual but token-valid method is forwarded to the handler like any
+    // other request; the worker must not crash on it.
+    let response = request(addr, "BREW", "/pot", &[], b"");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.text(), "ok:/pot");
+
+    // A client that vanishes mid-request must not poison the worker.
+    {
+        let mut dropping = TcpStream::connect(addr).expect("connect abort");
+        dropping
+            .write_all(b"GET /partial HTTP/1.1\r\nHost: x\r\n")
+            .expect("write partial");
+        let _ = dropping.shutdown(std::net::Shutdown::Both);
+    }
+    thread::sleep(Duration::from_millis(200));
+
+    // The worker keeps serving valid requests after all of the above.
+    for path in ["/first", "/second"] {
+        let response = request(addr, "GET", path, &[], b"");
+        assert_eq!(response.status, 200);
+        assert_eq!(response.text(), format!("ok:{path}"));
+    }
+
+    serve.terminate();
+    let exit = serve.finish(Duration::from_secs(10));
+    assert!(exit.status.success(), "stderr={}", exit.stderr);
+    let metrics = metrics_json(&exit);
+    assert_worker_invariants(&metrics, 1);
+    // The two well-formed GETs plus the forwarded BREW count; garbage,
+    // incomplete and aborted connections never reach the harness.
+    assert_eq!(metrics["requests"], serde_json::json!(3));
+}
+
+#[test]
+fn serve_timeout_generation_keeps_stale_settlements_off_later_requests() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // The timed-out request's upstream response lands ~1.2 s later, i.e.
+    // while a later request is being dispatched on the same worker. The
+    // harness generation counter must keep the stale settlement from
+    // answering that later request.
+    let upstream = SlowServer::start(Duration::from_millis(1200), "stale");
+    let entry = write_entry(
+        dir.path(),
+        &format!(
+            r#"
+            export default async function handler(request: Request): Promise<Response> {{
+              const path = new URL(request.url).pathname;
+              if (path === '/slow') {{
+                const response = await fetch('http://{}/');
+                return new Response('slow-got:' + (await response.text()));
+              }}
+              return new Response('fresh');
+            }}
+            "#,
+            upstream.addr
+        ),
+    );
+
+    let allow = format!("--allow-net=127.0.0.1:{}", upstream.addr.port());
+    let mut serve = ServeProcess::spawn(
+        &entry,
+        &[
+            "--listen",
+            "127.0.0.1:0",
+            "--workers",
+            "1",
+            "--timeout-ms",
+            "150",
+            "--metrics",
+            &allow,
+        ],
+    );
+    let addr = serve.wait_listening();
+
+    let response = request(addr, "GET", "/slow", &[], b"");
+    assert_eq!(response.status, 504);
+    assert_eq!(response.text(), "request timed out");
+
+    // The stale fetch has not completed yet (upstream replies at ~1.2 s);
+    // this request settles well before that.
+    let response = request(addr, "GET", "/fresh", &[], b"");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.text(), "fresh");
+
+    // Wait past the upstream completion, then dispatch again: the stale
+    // settlement is processed during this poll and must be discarded by the
+    // generation guard, while the fresh reply wins.
+    thread::sleep(Duration::from_millis(1500));
+    let response = request(addr, "GET", "/fresh", &[], b"");
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.text(),
+        "fresh",
+        "stale settlement leaked into a later reply"
+    );
+
+    serve.terminate();
+    let exit = serve.finish(Duration::from_secs(10));
+    assert!(exit.status.success(), "stderr={}", exit.stderr);
+    let metrics = metrics_json(&exit);
+    assert_worker_invariants(&metrics, 1);
+    assert_eq!(metrics["requests"], serde_json::json!(3));
+}
+
+#[test]
+fn serve_serializes_concurrent_requests_on_one_worker() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let upstream = SlowServer::start(Duration::from_millis(200), "slow");
+    let entry = write_entry(
+        dir.path(),
+        &format!(
+            r#"
+            export default async function handler(request: Request): Promise<Response> {{
+              const tag = new URL(request.url).searchParams.get('tag') ?? '?';
+              const response = await fetch('http://{}/');
+              const body = await response.text();
+              return new Response(tag + ':' + body);
+            }}
+            "#,
+            upstream.addr
+        ),
+    );
+
+    let allow = format!("--allow-net=127.0.0.1:{}", upstream.addr.port());
+    let mut serve = ServeProcess::spawn(
+        &entry,
+        &[
+            "--listen",
+            "127.0.0.1:0",
+            "--workers",
+            "1",
+            "--metrics",
+            &allow,
+        ],
+    );
+    let addr = serve.wait_listening();
+
+    // Two connections arrive at the same time; the worker processes them one
+    // at a time and each reply must carry its own tag.
+    let clients: Vec<_> = ["a", "b"]
+        .iter()
+        .map(|tag| {
+            let tag = *tag;
+            thread::spawn(move || request(addr, "GET", &format!("/?tag={tag}"), &[], b""))
+        })
+        .collect();
+    let mut bodies = Vec::new();
+    for client in clients {
+        let response = client.join().expect("client thread");
+        assert_eq!(response.status, 200);
+        bodies.push(response.text());
+    }
+    bodies.sort();
+    assert_eq!(bodies, vec!["a:slow", "b:slow"]);
+
+    serve.terminate();
+    let exit = serve.finish(Duration::from_secs(10));
+    assert!(exit.status.success(), "stderr={}", exit.stderr);
+    let metrics = metrics_json(&exit);
+    assert_worker_invariants(&metrics, 1);
+    assert_eq!(metrics["requests"], serde_json::json!(2));
+}
+
 /// Minimal one-shot upstream server: counts whether a connection arrived,
 /// optionally delays, then answers `200` with a fixed body.
 struct SlowServer {

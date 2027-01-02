@@ -851,8 +851,11 @@ fn run_times_out_a_hanging_top_level_await() {
     let started = Instant::now();
     let error = run(&timed).expect_err("hanging fetch must hit the timeout");
     assert!(error.to_string().contains("timed out"), "{error}");
+    // Promptness guard: the 100 ms timeout must abort well before the 2 s
+    // upstream reply. 1.5 s leaves headroom for scheduler jitter on loaded
+    // hosts (observed 1.06 s wall at load ~7 on a 4-CPU machine).
     assert!(
-        started.elapsed() < Duration::from_secs(1),
+        started.elapsed() < Duration::from_millis(1500),
         "timeout must fire promptly, took {:?}",
         started.elapsed()
     );
